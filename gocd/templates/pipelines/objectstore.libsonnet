@@ -62,6 +62,8 @@ local deploy_canary(region) =
                 GITHUB_APP_ID: '{{SECRET:[devinfra-github][app_id]}}',
                 GITHUB_APP_PRIVATE_KEY: '{{SECRET:[devinfra-github][private_key]}}',
                 K8S_ENVIRONMENT: 'canary',
+                ARGOCD_ONLY: 'true',
+                ARGOCD_SERVICE: 'objectstore',
               },
               tasks: [
                 gocdtasks.script(importstr '../bash/deploy.sh'),
@@ -114,10 +116,9 @@ local deploy_primary(region) = [
             // k8s-deploy dispatches deployment workflows using GitHub App credentials.
             GITHUB_APP_ID: '{{SECRET:[devinfra-github][app_id]}}',
             GITHUB_APP_PRIVATE_KEY: '{{SECRET:[devinfra-github][private_key]}}',
-          } + (if region == 's4s2' then {
-                 ARGOCD_ONLY: 'true',
-                 ARGOCD_SERVICE: 'objectstore',
-               } else {}),
+            ARGOCD_ONLY: 'true',
+            ARGOCD_SERVICE: 'objectstore',
+          },
           tasks: [
             gocdtasks.script(importstr '../bash/deploy.sh'),
           ],
