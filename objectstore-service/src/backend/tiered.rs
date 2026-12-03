@@ -411,11 +411,12 @@ impl TieredStorage {
 
     /// Checks that the upload is still authorized before contacting LT.
     async fn check_upload_marker(&self, revision: &ObjectId) -> Result<()> {
-        if !self
+        if self
             .inner
             .high_volume
-            .has_upload_marker(revision, Timestamp::now())
+            .get_upload_marker(revision, Timestamp::now())
             .await?
+            .is_none()
         {
             return Err(ErrorKind::UploadSessionGone.into());
         }
@@ -1175,6 +1176,16 @@ mod tests {
     use crate::id::ObjectContext;
     use crate::stream::{self, ClientStream};
 
+    /// Returns whether a live upload marker exists for `revision`.
+    async fn has_upload_marker(storage: &TieredStorage, revision: &ObjectId) -> Result<bool> {
+        Ok(storage
+            .inner
+            .high_volume
+            .get_upload_marker(revision, Timestamp::now())
+            .await?
+            .is_some())
+    }
+
     #[test]
     fn tiered_concurrency_config() {
         let leaf = serde_json::json!({"type":"bigtable", "project_id":"test", "instance_name":"test", "table_name":"test"});
@@ -1269,13 +1280,7 @@ mod tests {
             resumable_token(&storage, &id, &Metadata::default(), payload.len() as u64).await;
 
         let revision = upload_revision(&token);
-        assert!(
-            storage
-                .inner
-                .high_volume
-                .has_upload_marker(&revision, Timestamp::now())
-                .await?
-        );
+        assert!(has_upload_marker(&storage, &revision).await?);
         assert_eq!(
             storage.upload_offset(&token).await?,
             UploadProgress::Incomplete { offset: 0 }
@@ -1294,13 +1299,7 @@ mod tests {
                 offset: split as u64
             }
         );
-        assert!(
-            storage
-                .inner
-                .high_volume
-                .has_upload_marker(&revision, Timestamp::now())
-                .await?
-        );
+        assert!(has_upload_marker(&storage, &revision).await?);
         assert_eq!(
             storage.upload_offset(&token).await?,
             UploadProgress::Incomplete {
@@ -1321,13 +1320,7 @@ mod tests {
                 .await?,
             UploadProgress::Complete
         );
-        assert!(
-            !storage
-                .inner
-                .high_volume
-                .has_upload_marker(&revision, Timestamp::now())
-                .await?
-        );
+        assert!(!has_upload_marker(&storage, &revision).await?);
         assert_eq!(
             storage.upload_offset(&token).await.unwrap_err().kind(),
             ErrorKind::UploadSessionGone
@@ -1385,13 +1378,7 @@ mod tests {
         );
 
         let revision = upload_revision(&token);
-        assert!(
-            storage
-                .inner
-                .high_volume
-                .has_upload_marker(&revision, Timestamp::now())
-                .await?
-        );
+        assert!(has_upload_marker(&storage, &revision).await?);
         assert_eq!(
             storage.upload_offset(&token).await?,
             UploadProgress::Incomplete { offset: 0 }
@@ -1410,13 +1397,7 @@ mod tests {
                 offset: split as u64
             }
         );
-        assert!(
-            storage
-                .inner
-                .high_volume
-                .has_upload_marker(&revision, Timestamp::now())
-                .await?
-        );
+        assert!(has_upload_marker(&storage, &revision).await?);
         assert_eq!(
             storage.upload_offset(&token).await?,
             UploadProgress::Incomplete {
@@ -1437,13 +1418,7 @@ mod tests {
                 .await?,
             UploadProgress::Complete
         );
-        assert!(
-            !storage
-                .inner
-                .high_volume
-                .has_upload_marker(&revision, Timestamp::now())
-                .await?
-        );
+        assert!(!has_upload_marker(&storage, &revision).await?);
         assert_eq!(
             storage.upload_offset(&token).await.unwrap_err().kind(),
             ErrorKind::UploadSessionGone
@@ -1500,15 +1475,17 @@ mod tests {
 
         let revision = upload_revision(&token);
         assert!(
-            hv.has_upload_marker(&revision, Timestamp::now())
+            hv.get_upload_marker(&revision, Timestamp::now())
                 .await
                 .unwrap()
+                .is_some()
         );
         storage.cancel_upload(&token).await.unwrap();
         assert!(
-            !hv.has_upload_marker(&revision, Timestamp::now())
+            !hv.get_upload_marker(&revision, Timestamp::now())
                 .await
                 .unwrap()
+                .is_some()
         );
         assert_eq!(
             storage.cancel_upload(&token).await.unwrap_err().kind(),
