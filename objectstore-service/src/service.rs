@@ -480,6 +480,7 @@ mod tests {
 
     use super::*;
     use crate::backend::bigtable::{BigTableBackend, BigTableConfig};
+    use crate::backend::cas::HighVolumeAdapter;
     use crate::backend::changelog::NoopChangeLog;
     use crate::backend::common::{ExpiryTarget, HighVolumeBackend, PutResponse, TieredWrite};
     use crate::backend::gcs::{GcsBackend, GcsConfig};
@@ -645,7 +646,11 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let backend = TieredStorage::new(high_volume, long_term, Box::new(NoopChangeLog));
+        let backend = TieredStorage::new(
+            Box::new(HighVolumeAdapter::new(high_volume)),
+            long_term,
+            Box::new(NoopChangeLog),
+        );
         let service = StorageService::new(Box::new(backend), Cipher::ephemeral().unwrap());
 
         // A separate GCS backend to directly inspect the long-term storage.
@@ -1140,7 +1145,11 @@ mod tests {
     async fn receiver_drop_does_not_prevent_completion() {
         let hv = Box::new(TestBackend::new(GateOnPut::default()));
         let lt = Box::new(TestBackend::new(GateOnPut::with_pause()));
-        let backend = TieredStorage::new(hv.clone(), lt.clone(), Box::new(NoopChangeLog));
+        let backend = TieredStorage::new(
+            Box::new(HighVolumeAdapter::new(hv.clone())),
+            lt.clone(),
+            Box::new(NoopChangeLog),
+        );
         let service = StorageService::new(Box::new(backend), Cipher::ephemeral().unwrap());
 
         let payload = vec![0xABu8; 2 * 1024 * 1024]; // 2 MiB → long-term path

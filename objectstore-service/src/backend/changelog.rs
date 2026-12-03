@@ -29,7 +29,8 @@ use sentry::{Hub, SentryFutureExt};
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
-use crate::backend::common::{Backend, HighVolumeBackend, TieredMetadata};
+use crate::backend::cas::{ObjectRegistry, RegistryKey};
+use crate::backend::common::Backend;
 use crate::error::Result;
 use crate::id::ObjectId;
 
@@ -87,8 +88,8 @@ pub struct Change {
 /// of this manager to use it for its multi-step operations.
 #[derive(Debug)]
 pub struct ChangeManager {
-    /// The backend for small objects (≤ 1 MiB).
-    pub(crate) high_volume: Box<dyn HighVolumeBackend>,
+    /// The registry for small objects (≤ 1 MiB) and redirects to large ones.
+    pub(crate) high_volume: Box<dyn ObjectRegistry>,
     /// The backend for large objects (> 1 MiB).
     pub(crate) long_term: Box<dyn Backend>,
     /// Durable write-ahead log for multi-step changes.
@@ -100,7 +101,7 @@ pub struct ChangeManager {
 impl ChangeManager {
     /// Creates a new `ChangeManager` with the given backends and changelog.
     pub fn new(
-        high_volume: Box<dyn HighVolumeBackend>,
+        high_volume: Box<dyn ObjectRegistry>,
         long_term: Box<dyn Backend>,
         changelog: Box<dyn ChangeLog>,
     ) -> Arc<Self> {
@@ -339,19 +340,18 @@ impl ChangeState {
 
     /// Reads the tombstone target for `id` from HV, retrying with exponential backoff on error.
     ///
-    /// Returns `None` if the entry holds an inline object or is absent.
+    /// Returns `None` if the entry is absent or holds anything other than a tombstone.
     async fn read_tombstone(&self) -> Option<ObjectId> {
         let mut delay = INITIAL_BACKOFF;
+        let key = RegistryKey::Object(self.change.id.clone());
         loop {
             match self
                 .manager
                 .high_volume
-                .get_tiered_metadata(&self.change.id, Timestamp::now())
+                .get_entry_meta(&key, Timestamp::now())
                 .await
             {
-                Ok(TieredMetadata::Tombstone(t)) => return Some(t.target),
-                Ok(TieredMetadata::Object(_)) => return None,
-                Ok(TieredMetadata::NotFound) => return None,
+                Ok(read) => return read.redirect_target().cloned(),
                 Err(_) => {
                     tokio::time::sleep(delay).await;
                     delay = (delay.mul_f32(1.5)).min(MAX_BACKOFF);
@@ -444,6 +444,7 @@ mod tests {
     use objectstore_types::scope::{Scope, Scopes};
 
     use super::*;
+    use crate::backend::cas::HighVolumeAdapter;
     use crate::id::ObjectContext;
 
     fn make_id(key: &str) -> ObjectId {
@@ -507,7 +508,7 @@ mod tests {
 
         let log = InMemoryChangeLog::default();
         let manager = ChangeManager::new(
-            Box::new(InMemoryBackend::new("hv")),
+            Box::new(HighVolumeAdapter::new(Box::new(InMemoryBackend::new("hv")))),
             Box::new(InMemoryBackend::new("lt")),
             Box::new(log.clone()),
         );
