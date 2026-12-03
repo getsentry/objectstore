@@ -267,7 +267,15 @@ impl RegistryKey {
 
 /// The interface and specification for Objectstore's CAS protocol.
 #[async_trait::async_trait]
-pub trait ObjectRegistry: Send + Sync {
+pub trait ObjectRegistry: fmt::Debug + Send + Sync {
+    /// The registry name, used for diagnostics.
+    fn name(&self) -> &'static str;
+
+    /// Waits for any outstanding background operations to complete before shutdown.
+    ///
+    /// The default implementation is a no-op.
+    async fn join(&self) {}
+
     /// Given a namespaced `key`, return the corresponding registry entry minus any inline
     /// object data.
     async fn get_entry_meta(
@@ -376,6 +384,14 @@ impl From<TieredGet> for RegistryObject {
 
 #[async_trait::async_trait]
 impl ObjectRegistry for HighVolumeAdapter {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+
+    async fn join(&self) {
+        self.inner.join().await
+    }
+
     async fn get_entry_meta(
         &self,
         key: &RegistryKey,

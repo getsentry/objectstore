@@ -10,7 +10,7 @@
 //!
 //! A single logical object may span both backends: a tombstone in HV pointing
 //! to a payload in LT. Mutations keep the two in sync through compare-and-swap
-//! on the high-volume backend (see [`HighVolumeBackend::compare_and_write`]).
+//! on the high-volume registry (see [`ObjectRegistry::compare_and_write`]).
 //! Each operation reads the current HV revision, performs its work, then
 //! atomically swaps the HV entry only if the revision is still current —
 //! rolling back on conflict.
@@ -123,15 +123,18 @@ use objectstore_types::time::Timestamp;
 use sentry::{Hub, SentryFutureExt};
 use serde::{Deserialize, Serialize};
 
+use crate::backend::cas::{
+    ConsumedBy, Entry, EntryPayload, InlineObject, ObjectRegistry, OperationResult, Patch,
+    RegistryKey, RegistryMeta, RegistryRead, Version, WriteEntry,
+};
 use crate::backend::changelog::{Change, ChangeGuard, ChangeLog, ChangeManager, ChangePhase};
 use crate::backend::common::{
-    Backend, DeleteResponse, ExpiryTarget, ExpiryUpdate, GetResponse, HighVolumeBackend,
-    MetadataResponse, PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate,
-    TieredWrite, Tombstone,
+    Backend, DeleteResponse, ExpiryTarget, ExpiryUpdate, GetResponse, MetadataResponse,
+    PutResponse, SetExpiryResponse,
 };
 use crate::backend::{HighVolumeStorageConfig, StorageConfig};
 use crate::concurrency::{Limiter, Permit, Priority, PriorityLimiter};
-use crate::error::{ErrorKind, Result, ResultExt as _};
+use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session};
 use crate::stream::{ClientStream, SizedPeek, counting_stream};
@@ -151,6 +154,23 @@ fn new_long_term_revision(id: &ObjectId) -> ObjectId {
     ObjectId {
         context: id.context.clone(),
         key: format!("{}/{}", id.key, uuid::Uuid::now_v7()),
+    }
+}
+
+/// Converts the result of a conditional registry write into whether it was written.
+///
+/// An [`OperationResult::Unknown`] outcome is returned as an error, so that the change guard
+/// resolves it by reading the registry, as it does for other failed writes. This is provisional
+/// behavior; the intended design is for `Unknown` outcomes to be retried (CAS operations are
+/// idempotent) but currently retries are driven by `HighVolumeBackend` / `HighVolumeAdapter`.
+fn written(result: OperationResult) -> Result<bool> {
+    match result {
+        OperationResult::Applied => Ok(true),
+        OperationResult::Rejected => Ok(false),
+        OperationResult::Unknown => Err(Error::new(
+            ErrorKind::BackendFailure,
+            "registry write outcome is unknown",
+        )),
     }
 }
 
@@ -178,7 +198,8 @@ fn new_long_term_revision(id: &ObjectId) -> ObjectId {
 pub struct TieredStorageConfig {
     /// Backend for high-volume, small objects.
     ///
-    /// Must be a backend that implements [`HighVolumeBackend`] (currently
+    /// Must be a backend that implements
+    /// [`HighVolumeBackend`](crate::backend::common::HighVolumeBackend) (currently
     /// only BigTable).
     pub high_volume: HighVolumeStorageConfig,
     /// Backend for large, long-term objects.
@@ -253,14 +274,14 @@ fn default_concurrency_timeout() -> Duration {
 /// object directly or follows the tombstone to long-term storage, without probing both
 /// backends.
 ///
-/// How tombstones are physically stored is determined by the [`HighVolumeBackend`]
+/// How tombstones are physically stored is determined by the [`ObjectRegistry`]
 /// implementation — refer to the backend's own documentation for storage format details.
 ///
 /// # Consistency
 ///
 /// Consistency across the two backends is maintained through compare-and-swap
 /// operations on the high-volume backend (see
-/// [`HighVolumeBackend::compare_and_write`]), not distributed locks. Each
+/// [`ObjectRegistry::compare_and_write`]), not distributed locks. Each
 /// mutating operation reads the current high-volume revision, performs its
 /// work, and then atomically swaps the high-volume entry only if the revision
 /// is still current — rolling back on conflict. Cleanup of unreferenced LT
@@ -295,7 +316,7 @@ pub struct TieredStorage {
 impl TieredStorage {
     /// Creates a new `TieredStorage` with the given backends and change log.
     pub fn new(
-        high_volume: Box<dyn HighVolumeBackend>,
+        high_volume: Box<dyn ObjectRegistry>,
         long_term: Box<dyn Backend>,
         changelog: Box<dyn ChangeLog>,
     ) -> Self {
@@ -411,26 +432,45 @@ impl TieredStorage {
 
     /// Checks that the upload is still authorized before contacting LT.
     async fn check_upload_marker(&self, revision: &ObjectId) -> Result<()> {
-        if self
+        let key = RegistryKey::UploadSession(revision.clone());
+        let marker = self
             .inner
             .high_volume
-            .get_upload_marker(revision, Timestamp::now())
-            .await?
-            .is_none()
-        {
+            .get_entry_meta(&key, Timestamp::now())
+            .await?;
+        if matches!(marker, RegistryRead::NotFound) {
             return Err(ErrorKind::UploadSessionGone.into());
         }
         Ok(())
     }
 
     /// Consumes permission to finalize or cancel the upload.
-    async fn delete_upload_marker(&self, revision: &ObjectId) -> Result<()> {
-        if !self
+    async fn consume_upload_marker(
+        &self,
+        revision: &ObjectId,
+        consumed_by: ConsumedBy,
+    ) -> Result<()> {
+        let key = RegistryKey::UploadSession(revision.clone());
+        let access_time = Timestamp::now();
+        let observed = self
             .inner
             .high_volume
-            .delete_upload_marker(revision, Timestamp::now())
-            .await?
-        {
+            .get_entry_meta(&key, access_time)
+            .await?;
+        let RegistryRead::Exists(marker) = &observed else {
+            return Err(ErrorKind::UploadSessionGone.into());
+        };
+        let write = WriteEntry {
+            expiry: marker.expiry,
+            version: Version::for_write(&observed),
+            payload: EntryPayload::UploadSessionConsumptionMarker(consumed_by),
+        };
+        let result = self
+            .inner
+            .high_volume
+            .compare_and_write(&key, &observed, &write, access_time)
+            .await?;
+        if !written(result)? {
             return Err(ErrorKind::UploadSessionGone.into());
         }
         Ok(())
@@ -472,41 +512,63 @@ impl TieredStorage {
         payload: Bytes,
         access_time: Timestamp,
     ) -> Result<()> {
-        let hv_guard = self.acquire_high_volume(Priority::Normal).await?;
-        let tombstone_opt = self
-            .inner
-            .high_volume
-            .put_non_tombstone(id, metadata, payload.clone(), access_time)
-            .await?;
-        drop(hv_guard);
-
-        let Some(Tombstone { target, .. }) = tombstone_opt else {
-            // No tombstone exists - write succeeded
-            return Ok(());
+        let key = RegistryKey::Object(id.clone());
+        let write = |observed: &RegistryMeta| WriteEntry {
+            expiry: metadata.time_expires,
+            version: Version::for_write(observed),
+            payload: EntryPayload::Inline(metadata.clone(), payload.clone()),
         };
 
-        // Tombstone exists — Swap it for inline data
-        let mut guard = self
-            .record_change(Change {
-                id: id.clone(),
-                new: None,
-                old: Some(target.clone()),
-            })
-            .await?;
-
-        let write = TieredWrite::Object(metadata.clone(), payload);
-        guard.advance(ChangePhase::Written);
-
         let hv_guard = self.acquire_high_volume(Priority::Normal).await?;
-        let written = self
+        let result = self
             .inner
             .high_volume
-            .compare_and_write(id, Some(&target), write, access_time)
+            .blind_compare_and_write(&key, &write(&RegistryRead::NotFound), access_time)
             .await?;
-
         drop(hv_guard);
+        if written(result)? {
+            // No tombstone exists - write succeeded
+            return Ok(());
+        }
+
+        // Tombstone exists — read its target, then swap it for inline data
+        let hv_guard = self.acquire_high_volume(Priority::Normal).await?;
+        let observed = self
+            .inner
+            .high_volume
+            .get_entry_meta(&key, access_time)
+            .await?;
+        drop(hv_guard);
+
+        let mut guard = match observed.redirect_target() {
+            Some(target) => Some(
+                self.record_change(Change {
+                    id: id.clone(),
+                    new: None,
+                    old: Some(target.clone()),
+                })
+                .await?,
+            ),
+            // The tombstone was replaced since the blind write; nothing to clean up.
+            None => None,
+        };
+        if let Some(guard) = &mut guard {
+            guard.advance(ChangePhase::Written);
+        }
+
+        let hv_guard = self.acquire_high_volume(Priority::Normal).await?;
+        let result = self
+            .inner
+            .high_volume
+            .compare_and_write(&key, &observed, &write(&observed), access_time)
+            .await?;
+        drop(hv_guard);
+        let written = written(result)?;
+
         // Update guard and let it schedule cleanup in the background.
-        guard.advance(ChangePhase::compare_and_write(written));
+        if let Some(guard) = &mut guard {
+            guard.advance(ChangePhase::compare_and_write(written));
+        }
 
         Ok(())
     }
@@ -523,18 +585,16 @@ impl TieredStorage {
         stream: ClientStream,
         access_time: Timestamp,
     ) -> Result<()> {
+        let key = RegistryKey::Object(id.clone());
         let hv_guard = self.acquire_high_volume(Priority::Normal).await?;
         // 1. Read current HV revision to establish the write precondition
-        let result = self
+        let observed = self
             .inner
             .high_volume
-            .get_tiered_metadata(id, access_time)
+            .get_entry_meta(&key, access_time)
             .await?;
         drop(hv_guard);
-        let current = match result {
-            TieredMetadata::Tombstone(t) => Some(t.target),
-            _ => None,
-        };
+        let current = observed.redirect_target().cloned();
 
         // 2. Write payload to long-term at a unique revision key.
         let new = new_long_term_revision(id);
@@ -556,20 +616,17 @@ impl TieredStorage {
 
         let hv_guard = self.acquire_high_volume(Priority::High).await?;
         // 3. CAS commit: write tombstone only if HV state matches what we saw.
-        let tombstone = Tombstone {
-            target: new.clone(),
-            time_expires: metadata.time_expires,
+        let write = WriteEntry {
+            expiry: metadata.time_expires,
+            version: Version::for_write(&observed),
+            payload: EntryPayload::Redirect(new.clone()),
         };
-        let written = self
+        let result = self
             .inner
             .high_volume
-            .compare_and_write(
-                id,
-                current.as_ref(),
-                TieredWrite::Tombstone(tombstone),
-                access_time,
-            )
+            .compare_and_write(&key, &observed, &write, access_time)
             .await?;
+        let written = written(result)?;
 
         // Update guard and let it schedule cleanup in the background.
         drop(hv_guard);
@@ -639,12 +696,31 @@ impl Backend for TieredStorage {
             return Ok(None);
         };
 
+        // The revision is new, so no marker can exist for it yet.
+        let observed = RegistryRead::NotFound;
+        let write = WriteEntry {
+            expiry: Some(Timestamp::now() + RESUMABLE_UPLOAD_TTL),
+            version: Version::for_write(&observed),
+            payload: EntryPayload::UploadSessionMarker,
+        };
         let hv_guard = self.acquire_high_volume(Priority::High).await?;
-        self.inner
+        let result = self
+            .inner
             .high_volume
-            .create_upload_marker(&revision, Timestamp::now() + RESUMABLE_UPLOAD_TTL)
+            .compare_and_write(
+                &RegistryKey::UploadSession(revision.clone()),
+                &observed,
+                &write,
+                Timestamp::now(),
+            )
             .await?;
         drop(hv_guard);
+        if !written(result)? {
+            return Err(Error::new(
+                ErrorKind::Internal,
+                "upload marker already exists for a new revision",
+            ));
+        }
 
         if metadata.origin.is_none() {
             objectstore_metrics::count!("put.origin_missing", usecase = id.usecase().to_string());
@@ -678,6 +754,7 @@ impl Backend for TieredStorage {
         let time_expires = tiered.time_expires;
         let inner_session = tiered.into_inner_session(session);
         let id = &session.object_id;
+        let key = RegistryKey::Object(id.clone());
         let revision = &inner_session.object_id;
         let end = offset
             .checked_add(content_length)
@@ -728,7 +805,7 @@ impl Backend for TieredStorage {
                 let result = self
                     .inner
                     .high_volume
-                    .get_tiered_metadata(id, Timestamp::now())
+                    .get_entry_meta(&key, Timestamp::now())
                     .await;
                 drop(hv_guard);
                 result
@@ -741,20 +818,19 @@ impl Backend for TieredStorage {
             }
             UploadProgress::Incomplete { .. } => {}
         }
-        let current = match current? {
-            // A retried final chunk whose upload was already published writes nothing.
-            TieredMetadata::Tombstone(t) if t.target == *revision => {
-                timer.record();
-                return Ok(UploadProgress::Complete);
-            }
-            TieredMetadata::Tombstone(t) => Some(t.target),
-            _ => None,
-        };
+        let observed = current?;
+        let current = observed.redirect_target().cloned();
+        // A retried final chunk whose upload was already published writes nothing.
+        if current.as_ref() == Some(revision) {
+            timer.record();
+            return Ok(UploadProgress::Complete);
+        }
 
         // Try to reserve LT capacity before deleting the marker, so that if that fails, the user can still retry.
         let lt_guard = self.acquire_long_term().await?;
         let hv_guard = self.acquire_high_volume(Priority::High).await?;
-        self.delete_upload_marker(revision).await?;
+        self.consume_upload_marker(revision, ConsumedBy::Finalize)
+            .await?;
         drop(hv_guard);
 
         // Follow the regular PUT flow now that this revision has a single owner.
@@ -777,21 +853,19 @@ impl Backend for TieredStorage {
         }
         guard.advance(ChangePhase::Written);
 
+        let write = WriteEntry {
+            expiry: time_expires,
+            version: Version::for_write(&observed),
+            payload: EntryPayload::Redirect(revision.clone()),
+        };
         let hv_guard = self.acquire_high_volume(Priority::High).await?;
-        let written = self
+        let result = self
             .inner
             .high_volume
-            .compare_and_write(
-                id,
-                current.as_ref(),
-                TieredWrite::Tombstone(Tombstone {
-                    target: revision.clone(),
-                    time_expires,
-                }),
-                Timestamp::now(),
-            )
+            .compare_and_write(&key, &observed, &write, Timestamp::now())
             .await?;
         drop(hv_guard);
+        let written = written(result)?;
         guard.advance(ChangePhase::compare_and_write(written));
 
         timer.record();
@@ -827,7 +901,8 @@ impl Backend for TieredStorage {
         let tiered = TieredResumableToken::decode(&session.backend_token)?;
         let inner_session = tiered.into_inner_session(session);
         let hv_guard = self.acquire_high_volume(Priority::Normal).await?;
-        self.delete_upload_marker(&inner_session.object_id).await?;
+        self.consume_upload_marker(&inner_session.object_id, ConsumedBy::Cancel)
+            .await?;
         drop(hv_guard);
         let result = async {
             let lt_guard = self.acquire_long_term().await?;
@@ -908,32 +983,55 @@ impl Backend for TieredStorage {
         let hv_result = self
             .inner
             .high_volume
-            .get_tiered_object(id, access_time, range)
+            .get_entry(&RegistryKey::Object(id.clone()), access_time, range)
             .await?;
         drop(hv_guard);
         let (result, backend_choice) = match hv_result {
-            TieredGet::NotFound => (None, BackendChoice::HighVolume),
-            TieredGet::Object(metadata, content_range, stream) => (
+            RegistryRead::NotFound
+            | RegistryRead::Exists(Entry {
+                payload: EntryPayload::DeletionMarker,
+                ..
+            }) => (None, BackendChoice::HighVolume),
+            RegistryRead::Exists(Entry {
+                payload:
+                    EntryPayload::Inline(
+                        metadata,
+                        InlineObject {
+                            range: content_range,
+                            payload: stream,
+                        },
+                    ),
+                ..
+            }) => (
                 Some((metadata, content_range, stream)),
                 BackendChoice::HighVolume,
             ),
-            TieredGet::Tombstone(tombstone) => {
+            RegistryRead::Exists(Entry {
+                expiry,
+                payload: EntryPayload::Redirect(target),
+                ..
+            }) => {
                 self.tag_backend(&mut timer, &BackendChoice::LongTerm);
                 let lt_guard = self.acquire_long_term().await?;
                 let result = self
                     .inner
                     .long_term
-                    .get_object(&tombstone.target, access_time, range)
+                    .get_object(&target, access_time, range)
                     .await?
                     .map(|(meta, range, stream)| {
                         let stream = match lt_guard {
                             Some(permit) => permit.guard_stream(stream).boxed(),
                             None => stream,
                         };
-                        (align_expiry(meta, &tombstone), range, stream)
+                        (align_expiry(meta, expiry), range, stream)
                     });
                 (result, BackendChoice::LongTerm)
             }
+            RegistryRead::Exists(Entry {
+                payload:
+                    EntryPayload::UploadSessionMarker | EntryPayload::UploadSessionConsumptionMarker(_),
+                ..
+            }) => return Err(unexpected_object_entry()),
         };
 
         let backend_type = self.backend_type(&backend_choice);
@@ -968,23 +1066,39 @@ impl Backend for TieredStorage {
         let hv_result = self
             .inner
             .high_volume
-            .get_tiered_metadata(id, access_time)
+            .get_entry_meta(&RegistryKey::Object(id.clone()), access_time)
             .await?;
         drop(hv_guard);
         let result = match hv_result {
-            TieredMetadata::NotFound => None,
-            TieredMetadata::Object(metadata) => Some(metadata),
-            TieredMetadata::Tombstone(tombstone) => {
+            RegistryRead::NotFound
+            | RegistryRead::Exists(Entry {
+                payload: EntryPayload::DeletionMarker,
+                ..
+            }) => None,
+            RegistryRead::Exists(Entry {
+                payload: EntryPayload::Inline(metadata, ()),
+                ..
+            }) => Some(metadata),
+            RegistryRead::Exists(Entry {
+                expiry,
+                payload: EntryPayload::Redirect(target),
+                ..
+            }) => {
                 self.tag_backend(&mut timer, &BackendChoice::LongTerm);
                 let lt_guard = self.acquire_long_term().await?;
                 let result = self
                     .inner
                     .long_term
-                    .get_metadata(&tombstone.target, access_time)
+                    .get_metadata(&target, access_time)
                     .await?;
                 drop(lt_guard);
-                result.map(|metadata| align_expiry(metadata, &tombstone))
+                result.map(|metadata| align_expiry(metadata, expiry))
             }
+            RegistryRead::Exists(Entry {
+                payload:
+                    EntryPayload::UploadSessionMarker | EntryPayload::UploadSessionConsumptionMarker(_),
+                ..
+            }) => return Err(unexpected_object_entry()),
         };
 
         timer.set_tag("result", if result.is_some() { "hit" } else { "miss" });
@@ -999,33 +1113,64 @@ impl Backend for TieredStorage {
         target: ExpiryUpdate,
         access_time: Timestamp,
     ) -> Result<SetExpiryResponse> {
+        let key = RegistryKey::Object(id.clone());
         let hv_guard = self.acquire_high_volume(Priority::Normal).await?;
-        let result = self
+        let observed = self
             .inner
             .high_volume
-            .get_tiered_metadata(id, access_time)
+            .get_entry_meta(&key, access_time)
             .await?;
         drop(hv_guard);
-        match result {
-            TieredMetadata::NotFound => Ok(SetExpiryResponse::NotFound),
-            TieredMetadata::Object(_) => {
+        let RegistryRead::Exists(entry) = &observed else {
+            return Ok(SetExpiryResponse::NotFound);
+        };
+        let Some(version) = Version::for_update(&observed) else {
+            return Ok(SetExpiryResponse::NotFound);
+        };
+        match &entry.payload {
+            EntryPayload::DeletionMarker => Ok(SetExpiryResponse::NotFound),
+            EntryPayload::Inline(metadata, ()) => {
                 let hv_guard = self.acquire_high_volume(Priority::Normal).await?;
                 let result = self
                     .inner
                     .high_volume
-                    .compare_and_update(id, None, TieredUpdate::SetExpiry(target), access_time)
+                    .compare_and_update(
+                        &key,
+                        &observed,
+                        &version,
+                        &Patch::SetExpiry(target),
+                        access_time,
+                    )
                     .await;
                 drop(hv_guard);
-                result
+                match result? {
+                    OperationResult::Applied => {
+                        // Report the resolved request, as the backend did, from our own read.
+                        let deadline = target
+                            .resolve(metadata.time_created, access_time)?
+                            .ok_or_else(|| {
+                                Error::new(
+                                    ErrorKind::Internal,
+                                    "applied expiry update without a resolvable deadline",
+                                )
+                            })?;
+                        Ok(SetExpiryResponse::Satisfied(deadline))
+                    }
+                    OperationResult::Rejected => Ok(SetExpiryResponse::Rejected),
+                    OperationResult::Unknown => Err(Error::new(
+                        ErrorKind::BackendFailure,
+                        "expiry update outcome is unknown",
+                    )),
+                }
             }
-            TieredMetadata::Tombstone(tombstone) => {
+            EntryPayload::Redirect(redirect_target) => {
                 let lt_guard = self.acquire_long_term().await?;
                 // Extend LT first. Extending the redirect first could leave it
                 // alive after the blob failed to extend and was reclaimed.
                 let result = self
                     .inner
                     .long_term
-                    .set_expiry(&tombstone.target, target, access_time)
+                    .set_expiry(redirect_target, target, access_time)
                     .await?;
                 drop(lt_guard);
                 let deadline = match result {
@@ -1037,7 +1182,7 @@ impl Backend for TieredStorage {
 
                 let hv_guard = self.acquire_high_volume(Priority::High).await?;
                 // Limits have already been validated at the authoritative LT object.
-                let update = TieredUpdate::SetExpiry(ExpiryTarget::At(deadline).into());
+                let patch = Patch::SetExpiry(ExpiryTarget::At(deadline).into());
 
                 // NOTE: If this fails, LT may remain extended while the redirect
                 // becomes unreachable earlier. Rolling LT back could interfere
@@ -1047,10 +1192,20 @@ impl Backend for TieredStorage {
                 let result = self
                     .inner
                     .high_volume
-                    .compare_and_update(id, Some(&tombstone.target), update, access_time)
+                    .compare_and_update(&key, &observed, &version, &patch, access_time)
                     .await;
                 drop(hv_guard);
-                result
+                match result? {
+                    OperationResult::Applied => Ok(SetExpiryResponse::Satisfied(deadline)),
+                    OperationResult::Rejected => Ok(SetExpiryResponse::Rejected),
+                    OperationResult::Unknown => Err(Error::new(
+                        ErrorKind::BackendFailure,
+                        "expiry update outcome is unknown",
+                    )),
+                }
+            }
+            EntryPayload::UploadSessionMarker | EntryPayload::UploadSessionConsumptionMarker(_) => {
+                Err(unexpected_object_entry())
             }
         }
     }
@@ -1061,41 +1216,61 @@ impl Backend for TieredStorage {
             objectstore_metrics::timer!("delete.latency", usecase = id.usecase().to_string());
         self.tag_backend(&mut timer, &BackendChoice::HighVolume);
 
+        let key = RegistryKey::Object(id.clone());
+        let write = |observed: &RegistryMeta| WriteEntry {
+            expiry: None,
+            version: Version::for_write(observed),
+            payload: EntryPayload::DeletionMarker,
+        };
+
         let hv_guard = self.acquire_high_volume(Priority::Normal).await?;
         let result = self
             .inner
             .high_volume
-            .delete_non_tombstone(id, access_time)
+            .blind_compare_and_write(&key, &write(&RegistryRead::NotFound), access_time)
             .await?;
         drop(hv_guard);
-        if let Some(tombstone) = result {
-            self.tag_backend(&mut timer, &BackendChoice::LongTerm);
-
-            let mut guard = self
-                .record_change(Change {
-                    id: id.clone(),
-                    new: None,
-                    old: Some(tombstone.target.clone()),
-                })
+        if !written(result)? {
+            // A tombstone exists; read its target before removing it.
+            let hv_guard = self.acquire_high_volume(Priority::Normal).await?;
+            let observed = self
+                .inner
+                .high_volume
+                .get_entry_meta(&key, access_time)
                 .await?;
-            guard.advance(ChangePhase::Written);
+            drop(hv_guard);
+
+            let mut guard = match observed.redirect_target() {
+                Some(target) => {
+                    self.tag_backend(&mut timer, &BackendChoice::LongTerm);
+                    let mut guard = self
+                        .record_change(Change {
+                            id: id.clone(),
+                            new: None,
+                            old: Some(target.clone()),
+                        })
+                        .await?;
+                    guard.advance(ChangePhase::Written);
+                    Some(guard)
+                }
+                // The tombstone was replaced since the blind delete; nothing to clean up.
+                None => None,
+            };
 
             // Remove the tombstone; the LT blob becomes unreachable at this point.
             let hv_guard = self.acquire_high_volume(Priority::Normal).await?;
-            let deleted = self
+            let result = self
                 .inner
                 .high_volume
-                .compare_and_write(
-                    id,
-                    Some(&tombstone.target),
-                    TieredWrite::Delete,
-                    access_time,
-                )
+                .compare_and_write(&key, &observed, &write(&observed), access_time)
                 .await?;
-
             drop(hv_guard);
+            let deleted = written(result)?;
+
             // Update guard and let it schedule cleanup in the background.
-            guard.advance(ChangePhase::compare_and_write(deleted));
+            if let Some(guard) = &mut guard {
+                guard.advance(ChangePhase::compare_and_write(deleted));
+            }
         }
 
         timer.record();
@@ -1152,9 +1327,17 @@ fn effective_expiry(
 ///
 /// Keeps the lower expiry between the metadata and the tombstone so that the client sees the most
 /// conservative expiry and automatic expiry bumps still occur.
-fn align_expiry(mut metadata: Metadata, tombstone: &Tombstone) -> Metadata {
-    metadata.time_expires = effective_expiry(tombstone.time_expires, metadata.time_expires);
+fn align_expiry(mut metadata: Metadata, redirect_expiry: Option<Timestamp>) -> Metadata {
+    metadata.time_expires = effective_expiry(redirect_expiry, metadata.time_expires);
     metadata
+}
+
+/// Returns the error for an upload session entry found under an object key.
+fn unexpected_object_entry() -> Error {
+    Error::new(
+        ErrorKind::Internal,
+        "registry returned an upload session entry for an object key",
+    )
 }
 
 #[cfg(test)]
@@ -1167,7 +1350,11 @@ mod tests {
 
     use super::*;
     use crate::backend::bigtable::{BigTableBackend, BigTableConfig};
+    use crate::backend::cas::HighVolumeAdapter;
     use crate::backend::changelog::{InMemoryChangeLog, NoopChangeLog};
+    use crate::backend::common::{
+        HighVolumeBackend, TieredMetadata, TieredUpdate, TieredWrite, Tombstone,
+    };
     use crate::backend::gcs::{GcsBackend, GcsConfig};
     use crate::backend::in_memory::InMemoryBackend;
     use crate::backend::testing::{Hooks, TestBackend};
@@ -1178,12 +1365,13 @@ mod tests {
 
     /// Returns whether a live upload marker exists for `revision`.
     async fn has_upload_marker(storage: &TieredStorage, revision: &ObjectId) -> Result<bool> {
-        Ok(storage
+        let key = RegistryKey::UploadSession(revision.clone());
+        let marker = storage
             .inner
             .high_volume
-            .get_upload_marker(revision, Timestamp::now())
-            .await?
-            .is_some())
+            .get_entry_meta(&key, Timestamp::now())
+            .await?;
+        Ok(matches!(marker, RegistryRead::Exists(_)))
     }
 
     #[test]
@@ -1239,7 +1427,7 @@ mod tests {
         let lt = InMemoryBackend::new("in-memory-lt");
         let changelog = InMemoryChangeLog::default();
         let storage = TieredStorage::new(
-            Box::new(hv.clone()),
+            Box::new(HighVolumeAdapter::new(Box::new(hv.clone()))),
             Box::new(lt.clone()),
             Box::new(changelog.clone()),
         );
@@ -1359,7 +1547,11 @@ mod tests {
             &streams,
         )
         .await?;
-        let storage = TieredStorage::new(Box::new(hv), Box::new(lt), Box::new(NoopChangeLog));
+        let storage = TieredStorage::new(
+            Box::new(HighVolumeAdapter::new(Box::new(hv))),
+            Box::new(lt),
+            Box::new(NoopChangeLog),
+        );
         let id = make_id(&format!("tiered-resumable-{}", uuid::Uuid::now_v7()));
         let payload = vec![b'a'; BACKEND_SIZE_THRESHOLD + 1];
         let token =
@@ -1561,7 +1753,7 @@ mod tests {
             reject: lt_reject,
         });
         let storage = TieredStorage::new(
-            Box::new(hv.clone()),
+            Box::new(HighVolumeAdapter::new(Box::new(hv.clone()))),
             Box::new(lt.clone()),
             Box::new(NoopChangeLog),
         );
@@ -1721,7 +1913,7 @@ mod tests {
             replaced: Arc::new(StdMutex::new(false)),
         });
         let storage = TieredStorage::new(
-            Box::new(hv.clone()),
+            Box::new(HighVolumeAdapter::new(Box::new(hv.clone()))),
             Box::new(InMemoryBackend::new("lt")),
             Box::new(NoopChangeLog),
         );
@@ -2197,7 +2389,11 @@ mod tests {
         let hv = InMemoryBackend::new("hv");
         let lt = TestBackend::new(FailDelete);
         let log = NoopChangeLog;
-        let storage = TieredStorage::new(Box::new(hv.clone()), Box::new(lt), Box::new(log));
+        let storage = TieredStorage::new(
+            Box::new(HighVolumeAdapter::new(Box::new(hv.clone()))),
+            Box::new(lt),
+            Box::new(log),
+        );
 
         let id = make_id("fail-delete");
         let payload = vec![0xABu8; 2 * 1024 * 1024]; // 2 MiB -> goes to long-term
@@ -2259,7 +2455,11 @@ mod tests {
         let hv = TestBackend::new(CasConflict);
         let lt = InMemoryBackend::new("lt");
         let log = NoopChangeLog;
-        let storage = TieredStorage::new(Box::new(hv), Box::new(lt.clone()), Box::new(log));
+        let storage = TieredStorage::new(
+            Box::new(HighVolumeAdapter::new(Box::new(hv))),
+            Box::new(lt.clone()),
+            Box::new(log),
+        );
 
         let id = make_id("cas-conflict-large");
         let payload = vec![0xABu8; 2 * 1024 * 1024]; // 2 MiB -> long-term path
@@ -2287,8 +2487,11 @@ mod tests {
     async fn upload_cas_conflict_cleans_up_new_blob() {
         let hv = TestBackend::new(CasConflict);
         let lt = InMemoryBackend::new("lt");
-        let storage =
-            TieredStorage::new(Box::new(hv), Box::new(lt.clone()), Box::new(NoopChangeLog));
+        let storage = TieredStorage::new(
+            Box::new(HighVolumeAdapter::new(Box::new(hv))),
+            Box::new(lt.clone()),
+            Box::new(NoopChangeLog),
+        );
         let id = make_id("upload-cas-conflict");
         let payload = vec![0xAB; BACKEND_SIZE_THRESHOLD + 1];
         let session =
@@ -2335,7 +2538,11 @@ mod tests {
         let lt = InMemoryBackend::new("lt");
         let hv = TestBackend::with_inner(inner, CasConflict);
         let log = NoopChangeLog;
-        let storage = TieredStorage::new(Box::new(hv), Box::new(lt), Box::new(log));
+        let storage = TieredStorage::new(
+            Box::new(HighVolumeAdapter::new(Box::new(hv))),
+            Box::new(lt),
+            Box::new(log),
+        );
 
         // Writing a small object over a tombstone should succeed even when CAS
         // conflicts — the other writer's write is accepted.
@@ -2390,7 +2597,11 @@ mod tests {
         let lt = InMemoryBackend::new("lt");
         let hv = TestBackend::new(FailCas(false));
         let log = NoopChangeLog;
-        let storage = TieredStorage::new(Box::new(hv), Box::new(lt.clone()), Box::new(log));
+        let storage = TieredStorage::new(
+            Box::new(HighVolumeAdapter::new(Box::new(hv))),
+            Box::new(lt.clone()),
+            Box::new(log),
+        );
 
         let id = make_id("orphan-test");
         let payload = vec![0xABu8; 2 * 1024 * 1024]; // 2 MiB -> long-term path
@@ -2415,8 +2626,11 @@ mod tests {
     async fn upload_cas_failure_cleans_up_new_blob() {
         let hv = TestBackend::new(FailCas(false));
         let lt = InMemoryBackend::new("lt");
-        let storage =
-            TieredStorage::new(Box::new(hv), Box::new(lt.clone()), Box::new(NoopChangeLog));
+        let storage = TieredStorage::new(
+            Box::new(HighVolumeAdapter::new(Box::new(hv))),
+            Box::new(lt.clone()),
+            Box::new(NoopChangeLog),
+        );
         let id = make_id("upload-cas-failure");
         let payload = vec![0xAB; BACKEND_SIZE_THRESHOLD + 1];
         let session =
@@ -2489,7 +2703,11 @@ mod tests {
         let hv = InMemoryBackend::new("hv");
         let lt = InMemoryBackend::new("lt");
         let log = NoopChangeLog;
-        let storage = TieredStorage::new(Box::new(hv.clone()), Box::new(lt.clone()), Box::new(log));
+        let storage = TieredStorage::new(
+            Box::new(HighVolumeAdapter::new(Box::new(hv.clone()))),
+            Box::new(lt.clone()),
+            Box::new(log),
+        );
 
         let hv_id = make_id("hv-key");
         let lt_id = make_id("lt-key");
@@ -2599,7 +2817,10 @@ mod tests {
 
         // Second put: Updates tombstone but fails immediately after committing
         let broken_storage = TieredStorage::new(
-            Box::new(TestBackend::with_inner(hv.clone(), FailCas(true))),
+            Box::new(HighVolumeAdapter::new(Box::new(TestBackend::with_inner(
+                hv.clone(),
+                FailCas(true),
+            )))),
             Box::new(lt.clone()),
             Box::new(log.clone()),
         );
@@ -2663,7 +2884,7 @@ mod tests {
     #[test]
     fn guard_dropped_outside_runtime_does_not_panic() {
         let manager = ChangeManager::new(
-            Box::new(InMemoryBackend::new("hv")),
+            Box::new(HighVolumeAdapter::new(Box::new(InMemoryBackend::new("hv")))),
             Box::new(InMemoryBackend::new("lt")),
             Box::new(NoopChangeLog),
         );
@@ -2755,7 +2976,7 @@ mod tests {
         let lt_inner = InMemoryBackend::new("lt");
         let log = InMemoryChangeLog::default();
         let storage = TieredStorage::new(
-            Box::new(InMemoryBackend::new("hv")),
+            Box::new(HighVolumeAdapter::new(Box::new(InMemoryBackend::new("hv")))),
             Box::new(TestBackend::with_inner(lt_inner.clone(), hooks)),
             Box::new(log.clone()),
         );

@@ -70,7 +70,9 @@ pub async fn from_config(
 ) -> Result<Box<dyn common::Backend>> {
     Ok(match config {
         StorageConfig::Tiered(c) => {
-            let hv = hv_from_config(c.high_volume, streams).await?;
+            let hv = Box::new(cas::HighVolumeAdapter::new(
+                hv_from_config(c.high_volume, streams).await?,
+            ));
             let lt = from_leaf_config(*c.long_term, streams).await?;
             let log = Box::new(changelog::NoopChangeLog);
             let mut backend = tiered::TieredStorage::new(hv, lt, log);
