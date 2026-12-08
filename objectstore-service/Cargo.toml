@@ -27,6 +27,7 @@ objectstore-types = { workspace = true }
 papaya = { workspace = true }
 percent-encoding = { workspace = true }
 quick-xml = { workspace = true, features = ["serialize"] }
+rand = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true, features = ["charset", "http2", "hickory-dns", "json", "multipart", "rustls", "stream", "system-proxy"] }
 sentry = { workspace = true }
