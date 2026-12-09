@@ -1,6 +1,6 @@
 import gzip
 from io import BytesIO
-from typing import Any
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -202,3 +202,99 @@ def test_put_sends_normalized_and_encoded_metadata_headers(
     assert headers["x-snme-source"] == "x"
     assert headers["x-snme-a%3ab"] == "y"
     assert headers["x-snme-c%25d"] == "z"
+
+
+class _ReadOnlyStream:
+    """A stream that supports neither `tell` nor `seek`."""
+
+    def __init__(self, data: bytes) -> None:
+        self._inner = BytesIO(data)
+
+    def read(self, size: int = -1) -> bytes:
+        return self._inner.read(size)
+
+
+def _direct_session(
+    monkeypatch: pytest.MonkeyPatch, compression: Compression
+) -> Session:
+    monkeypatch.setattr(urllib3.Retry, "sleep", Mock())
+    return Client("http://localhost:8888").session(
+        Usecase("test", compression=compression, resumable_threshold_bytes="none")
+    )
+
+
+def _failure(kind: str) -> urllib3.HTTPResponse | Exception:
+    if kind == "reset":
+        return urllib3.exceptions.ProtocolError(
+            "Connection aborted.", ConnectionResetError()
+        )
+    return urllib3.HTTPResponse(status=503, body=b"unavailable")
+
+
+@pytest.mark.parametrize("failure_kind", ["reset", "status"])
+@pytest.mark.parametrize("source_kind", ["bytes", "file"])
+def test_direct_put_replays_rewindable_body(
+    monkeypatch: pytest.MonkeyPatch, failure_kind: str, source_kind: str
+) -> None:
+    session = _direct_session(monkeypatch, "none")
+    outcomes = Mock(
+        side_effect=[
+            _failure(failure_kind),
+            urllib3.HTTPResponse(status=200, body=b'{"key":"key"}'),
+        ]
+    )
+    sent = []
+
+    def request(*args: Any, **kwargs: Any) -> urllib3.HTTPResponse:
+        sent.append(kwargs["body"].read())
+        return outcomes()
+
+    monkeypatch.setattr(session._pool, "_make_request", request)
+    source: bytes | BytesIO = b"payload"
+    if source_kind == "file":
+        source = BytesIO(b"prefixpayload")
+        source.seek(len(b"prefix"))
+
+    assert session.put(source, key="key") == "key"
+    assert sent == [b"payload", b"payload"]
+
+
+@pytest.mark.parametrize("failure_kind", ["reset", "status"])
+@pytest.mark.parametrize("source_kind", ["compressed", "non_seekable", "keyless"])
+def test_direct_put_does_not_replay_unrewindable_body(
+    monkeypatch: pytest.MonkeyPatch, failure_kind: str, source_kind: str
+) -> None:
+    session = _direct_session(
+        monkeypatch, "zstd" if source_kind == "compressed" else "none"
+    )
+    make_request = Mock(side_effect=[_failure(failure_kind)])
+    monkeypatch.setattr(session._pool, "_make_request", make_request)
+    source = BytesIO(b"payload")
+    if source_kind == "non_seekable":
+        source = cast(BytesIO, _ReadOnlyStream(b"payload"))
+    key = None if source_kind == "keyless" else "key"
+
+    expected: type[Exception] = (
+        RequestError if failure_kind == "status" else urllib3.exceptions.HTTPError
+    )
+    with pytest.raises(expected):
+        session.put(source, key=key)
+    assert make_request.call_count == 1
+
+
+def test_get_retries_gateway_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _direct_session(monkeypatch, "none")
+    make_request = Mock(
+        side_effect=[
+            urllib3.HTTPResponse(status=504),
+            urllib3.HTTPResponse(
+                status=200, body=BytesIO(b"payload"), preload_content=False
+            ),
+        ]
+    )
+    monkeypatch.setattr(session._pool, "_make_request", make_request)
+
+    response = session.get("key")
+    assert response is not None
+    assert response.payload.read() == b"payload"
+    assert make_request.call_count == 2
