@@ -64,8 +64,6 @@ tikv-jemalloc-ctl = { workspace = true }
 profiling = ["dep:jemalloc_pprof", "tikv-jemallocator/profiling"]
 # Publishes the storage COGS change stream to Kafka. Off by default because it builds
 # librdkafka from source; release builds enable it.
-# librdkafka is the only remaining user of OpenSSL, so `ssl-vendored` builds OpenSSL into
-# the binary: the release base image has no libssl.
 storage-cogs = ["objectstore-service/storage-cogs", "dep:rdkafka", "rdkafka/ssl-vendored"]
 
 [dev-dependencies]
