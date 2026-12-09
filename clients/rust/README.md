@@ -342,6 +342,19 @@ objectstore-client = { version = "...", features = ["tracing"] }
 
 - `tracing`: enables spans for all operations (see Tracing above) and diagnostic events
 - `resumable-upload-api`: enables the manual Resumable Uploads API (see above)
+- `native-tls` (default): uses the platform's TLS library, such as OpenSSL on Linux
+- `rustls`: uses rustls with the aws-lc-rs crypto provider, unless the application
+  installs another provider with `rustls::crypto::CryptoProvider::install_default`
+- `rustls-no-provider`: uses rustls without bundling a crypto provider. The
+  application must install one with `rustls::crypto::CryptoProvider::install_default`
+  before it builds the client, otherwise building the client panics
+- `hickory-dns` (default): resolves hostnames with the hickory DNS resolver
+
+To use rustls, disable the default features:
+
+```toml
+objectstore-client = { version = "...", default-features = false, features = ["rustls", "hickory-dns"] }
+```
 
 ## Configuration
 

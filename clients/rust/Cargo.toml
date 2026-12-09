@@ -56,5 +56,6 @@ resumable-upload-api = []
 tracing = ["dep:tracing"]
 
 rustls = ["reqwest/rustls"]
+rustls-no-provider = ["reqwest/rustls-no-provider"]
 native-tls = ["reqwest/native-tls"]
 hickory-dns = ["reqwest/hickory-dns"]
