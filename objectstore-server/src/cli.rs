@@ -100,6 +100,10 @@ pub fn execute() -> Result<()> {
     let config = Config::load(args.config.as_deref())?;
 
     // Ensure a rustls crypto provider is installed, required in the Docker image.
+    #[expect(
+        deprecated,
+        reason = "bigtable_rs and gcp_auth are built with ring, so the whole process uses it"
+    )]
     rustls::crypto::ring::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("Failed to install rustls crypto provider"))?;
