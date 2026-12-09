@@ -23,12 +23,6 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # Workaround: rdkafka-sys requires always curl headers, fixed with librdkafka >=2.15.0.
-      - name: Install libcurl-dev
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libcurl4-openssl-dev
-
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
 
       - name: Install Rust Toolchain
@@ -77,12 +71,6 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # Workaround: rdkafka-sys requires always curl headers, fixed with librdkafka >=2.15.0.
-      - name: Install libcurl-dev
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libcurl4-openssl-dev
-
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
 
       - name: Start Bigtable Emulator
@@ -181,12 +169,6 @@ jobs:
       id-token: write
 
     steps:
-      # Workaround: rdkafka-sys requires always curl headers, fixed with librdkafka >=2.15.0.
-      - name: Install libcurl-dev
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libcurl4-openssl-dev
-
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
 
       - name: Install Rust Toolchain
@@ -302,8 +284,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          # Workaround: rdkafka-sys requires always curl headers, fixed with librdkafka >=2.15.0.
-          sudo apt-get install -y llvm libcurl4-openssl-dev
+          sudo apt-get install -y llvm
 
       - name: Install sentry-cli
         uses: getsentry/action-setup-cli@70d7e587b84c2e78cf4d37cd33d7b74fb3729c1b # v1
