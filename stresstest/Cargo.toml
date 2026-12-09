@@ -18,7 +18,7 @@ futures = { workspace = true }
 humantime = { workspace = true }
 humantime-serde = { workspace = true }
 indicatif = { workspace = true }
-objectstore-client = { workspace = true }
+objectstore-client = { workspace = true, default-features = false, features = ["hickory-dns", "rustls"] }
 objectstore-metrics = { path = "../objectstore-metrics" }
 rand = { workspace = true }
 rand_distr = { workspace = true }

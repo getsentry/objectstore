@@ -70,11 +70,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    #[expect(
-        deprecated,
-        reason = "bigtable_rs and gcp_auth are built with ring, so the whole process uses it"
-    )]
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .ok(); // INVARIANT: no other code installs a provider before main()
 

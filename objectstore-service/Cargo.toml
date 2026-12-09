@@ -12,6 +12,7 @@ publish = false
 [dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+aws-lc-rs = { workspace = true }
 bigtable_rs = { workspace = true }
 blake3 = { workspace = true }
 bytes = { workspace = true }
@@ -27,8 +28,7 @@ papaya = { workspace = true }
 percent-encoding = { workspace = true }
 quick-xml = { workspace = true, features = ["serialize"] }
 regex = { workspace = true }
-reqwest = { workspace = true, features = ["charset", "http2", "hickory-dns", "json", "multipart", "native-tls-no-alpn", "stream", "system-proxy"] }
-ring = { workspace = true }
+reqwest = { workspace = true, features = ["charset", "http2", "hickory-dns", "json", "multipart", "rustls", "stream", "system-proxy"] }
 sentry = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

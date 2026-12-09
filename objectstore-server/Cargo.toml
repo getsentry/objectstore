@@ -39,7 +39,8 @@ objectstore-types = { workspace = true }
 papaya = { workspace = true }
 pin-project-lite = { workspace = true }
 rand = { workspace = true }
-reqwest = { workspace = true, features = ["charset", "http2", "system-proxy", "native-tls-vendored-no-alpn"] }
+rdkafka = { workspace = true, optional = true }
+reqwest = { workspace = true, features = ["charset", "http2", "system-proxy", "rustls"] }
 rustls = { workspace = true }
 secrecy = { workspace = true, features = ["serde"] }
 sentry = { workspace = true, features = ["tower-axum-matched-path", "tracing", "logs"] }
@@ -62,7 +63,7 @@ tikv-jemalloc-ctl = { workspace = true }
 profiling = ["dep:jemalloc_pprof", "tikv-jemallocator/profiling"]
 # Publishes the storage COGS change stream to Kafka. Off by default because it builds
 # librdkafka from source; release builds enable it.
-storage-cogs = ["objectstore-service/storage-cogs"]
+storage-cogs = ["objectstore-service/storage-cogs", "dep:rdkafka", "rdkafka/ssl-vendored"]
 
 [dev-dependencies]
 nix = { workspace = true, features = ["signal"] }
