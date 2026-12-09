@@ -39,7 +39,6 @@ objectstore-types = { workspace = true }
 papaya = { workspace = true }
 pin-project-lite = { workspace = true }
 rand = { workspace = true }
-# Only to vendor OpenSSL with `storage-cogs`, see the feature.
 rdkafka = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["charset", "http2", "system-proxy", "rustls"] }
 rustls = { workspace = true }
