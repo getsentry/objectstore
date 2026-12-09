@@ -54,7 +54,7 @@ use crate::backend::common::{
     Tombstone,
 };
 use crate::change_stream::{
-    ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
+    ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, RecordOrder, flush_change_stream,
 };
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::gcp_auth::PrefetchingTokenProvider;
@@ -1004,7 +1004,7 @@ impl Backend for BigTableBackend {
     ) -> Result<PutResponse> {
         objectstore_log::debug!("Writing to Bigtable backend");
         self.change_stream
-            .begin_write(id, metadata.time_expires)
+            .begin_write(id, RecordOrder::WriteOnce, metadata.time_expires)
             .await?;
         let path = id.as_storage_path().to_string().into_bytes();
 
@@ -1017,7 +1017,7 @@ impl Backend for BigTableBackend {
             .put_row(path, metadata.clone(), payload.into_bytes().into(), "put")
             .await?;
         self.change_stream
-            .commit_write(id, size, metadata.time_expires)
+            .commit_write(id, RecordOrder::WriteOnce, size, metadata.time_expires)
             .await;
 
         Ok(())
@@ -1072,7 +1072,9 @@ impl Backend for BigTableBackend {
 
         let path = id.as_storage_path().to_string().into_bytes();
         self.mutate(path, [delete_row_mutation()], "delete").await?;
-        self.change_stream.commit_delete(id).await;
+        self.change_stream
+            .commit_delete(id, RecordOrder::WriteOnce)
+            .await;
 
         Ok(())
     }
@@ -1090,7 +1092,7 @@ impl HighVolumeBackend for BigTableBackend {
         time_expires: Timestamp,
     ) -> Result<()> {
         self.change_stream
-            .begin_write(revision, Some(time_expires))
+            .begin_write(revision, RecordOrder::Unversioned, Some(time_expires))
             .await?;
         let mutations = vec![mutation(mutation::Mutation::SetCell(mutation::SetCell {
             family_name: FAMILY_GC.to_owned(),
@@ -1102,7 +1104,7 @@ impl HighVolumeBackend for BigTableBackend {
         let size = row_size(&path, &mutations);
         self.mutate(path, mutations, "create_upload_marker").await?;
         self.change_stream
-            .commit_write(revision, size, Some(time_expires))
+            .commit_write(revision, RecordOrder::Unversioned, size, Some(time_expires))
             .await;
         Ok(())
     }
@@ -1142,7 +1144,9 @@ impl HighVolumeBackend for BigTableBackend {
             )
             .await?;
         if deleted {
-            self.change_stream.commit_delete(revision).await;
+            self.change_stream
+                .commit_delete(revision, RecordOrder::Unversioned)
+                .await;
         }
         Ok(deleted)
     }
@@ -1157,7 +1161,7 @@ impl HighVolumeBackend for BigTableBackend {
     ) -> Result<Option<Tombstone>> {
         objectstore_log::debug!("Conditional put to Bigtable backend");
         self.change_stream
-            .begin_write(id, metadata.time_expires)
+            .begin_write(id, RecordOrder::Unversioned, metadata.time_expires)
             .await?;
 
         let path = id.as_storage_path().to_string().into_bytes();
@@ -1175,7 +1179,7 @@ impl HighVolumeBackend for BigTableBackend {
 
             if write_succeeded {
                 self.change_stream
-                    .commit_write(id, size, metadata.time_expires)
+                    .commit_write(id, RecordOrder::Unversioned, size, metadata.time_expires)
                     .await;
                 return Ok(None);
             }
@@ -1388,13 +1392,17 @@ impl HighVolumeBackend for BigTableBackend {
             }
         };
 
-        self.change_stream.begin_update(id, Some(expire_at)).await?;
+        self.change_stream
+            .begin_update(id, RecordOrder::Unversioned, Some(expire_at))
+            .await?;
         let applied = self
             .check_and_mutate(path, predicate, mutations, "set_expiry")
             .await?;
 
         if applied {
-            self.change_stream.commit_update(id, Some(expire_at)).await;
+            self.change_stream
+                .commit_update(id, RecordOrder::Unversioned, Some(expire_at))
+                .await;
         }
 
         Ok(if applied {
@@ -1425,7 +1433,9 @@ impl HighVolumeBackend for BigTableBackend {
                 .await?;
 
             if deleted {
-                self.change_stream.commit_delete(id).await;
+                self.change_stream
+                    .commit_delete(id, RecordOrder::Unversioned)
+                    .await;
                 return Ok(None);
             }
 
@@ -1498,7 +1508,9 @@ impl HighVolumeBackend for BigTableBackend {
             TieredWrite::Delete => (vec![delete_row_mutation()], None),
         };
         if let Some(expires_at) = expires_at {
-            self.change_stream.begin_write(id, expires_at).await?;
+            self.change_stream
+                .begin_write(id, RecordOrder::Unversioned, expires_at)
+                .await?;
         }
 
         let written = self
@@ -1516,11 +1528,20 @@ impl HighVolumeBackend for BigTableBackend {
             // We wrote something (the inner `expires_at` is `None` for manual GC)
             (true, Some(expires_at)) => {
                 self.change_stream
-                    .commit_write(id, row_size(&path, &mutations), expires_at)
+                    .commit_write(
+                        id,
+                        RecordOrder::Unversioned,
+                        row_size(&path, &mutations),
+                        expires_at,
+                    )
                     .await
             }
             // We deleted something
-            (true, None) => self.change_stream.commit_delete(id).await,
+            (true, None) => {
+                self.change_stream
+                    .commit_delete(id, RecordOrder::Unversioned)
+                    .await
+            }
         }
 
         Ok(written)
