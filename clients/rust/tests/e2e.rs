@@ -724,7 +724,7 @@ async fn batch_insert_without_key() {
     let usecase = Usecase::from_static("usecase");
     let session = client.session(usecase.for_project(12345, 1337)).unwrap();
 
-    // Insert without specifying a key — the server should generate one
+    // Insert without specifying a key — the client generates one
     let results: Vec<_> = session
         .many()
         .push(session.put("keyless object").compress(None))
@@ -735,19 +735,16 @@ async fn batch_insert_without_key() {
 
     assert_eq!(results.len(), 1);
 
-    let server_key = match &results[0] {
+    let generated_key = match &results[0] {
         OperationResult::Put(key, Ok(_)) => key.clone(),
         other => panic!("Expected Put result, got: {other:?}"),
     };
 
-    // The server should have assigned a non-empty key
-    assert!(
-        !server_key.is_empty(),
-        "server-assigned key must not be empty"
-    );
+    let parsed = uuid::Uuid::parse_str(&generated_key).unwrap();
+    assert_eq!(parsed.get_version_num(), 4);
 
-    // Verify we can retrieve the object using the server-assigned key
-    let response = session.get(&server_key).send().await.unwrap().unwrap();
+    // Verify we can retrieve the object using the generated key
+    let response = session.get(&generated_key).send().await.unwrap().unwrap();
     let payload = response.payload().await.unwrap();
     assert_eq!(payload, "keyless object");
 }

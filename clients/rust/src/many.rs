@@ -17,6 +17,7 @@ use reqwest::multipart::{Form, Part};
 
 use crate::error::Error;
 use crate::instrument::OperationSpan;
+use crate::key::generate_key;
 use crate::metadata;
 use crate::put::{self, CompressionMode, PutBody};
 use crate::response::ResponseExt as _;
@@ -114,7 +115,7 @@ impl From<PutBuilder> for BatchOperation {
             resumable_threshold_bytes: _,
         } = value;
         BatchOperation::Insert {
-            key,
+            key: Some(key.unwrap_or_else(generate_key)),
             metadata,
             compression,
             body,
