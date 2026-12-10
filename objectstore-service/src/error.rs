@@ -12,6 +12,7 @@ use std::fmt;
 use objectstore_log::Level;
 
 use crate::change_stream::ChangeStreamError;
+use crate::registry::{RegistryError, RegistryErrorKind};
 
 /// A panic captured from a service task.
 #[derive(Debug)]
@@ -324,6 +325,21 @@ impl From<ChangeStreamError> for Error {
             ChangeStreamError::Failure(_) => ErrorKind::BackendFailure,
         };
         Self::with_context(kind, "writing to the change stream", source)
+    }
+}
+
+impl From<RegistryError> for Error {
+    fn from(source: RegistryError) -> Self {
+        // A wrapped service error already has the right kind, such as a rate limit or a
+        // violated invariant, so keep it rather than flattening it by variant.
+        let wrapped = StdError::source(&source).and_then(|inner| inner.downcast_ref::<Error>());
+        let kind = match (wrapped, source.kind()) {
+            (Some(inner), _) => inner.kind(),
+            (None, RegistryErrorKind::Unavailable) => ErrorKind::BackendUnavailable,
+            (None, RegistryErrorKind::Ambiguous) => ErrorKind::BackendTimeout,
+            (None, RegistryErrorKind::Failure) => ErrorKind::BackendFailure,
+        };
+        Self::with_context(kind, "accessing the object registry", source)
     }
 }
 
