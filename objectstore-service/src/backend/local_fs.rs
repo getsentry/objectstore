@@ -321,7 +321,11 @@ impl Backend for LocalFsBackend {
         let path = self.path(id);
         objectstore_log::debug!(path=%path.display(), "Writing to local_fs backend");
         self.change_stream
-            .begin_write(id, RecordOrder::WriteOnce, metadata.time_expires)
+            .begin_write(
+                id.as_storage_path(),
+                RecordOrder::WriteOnce,
+                metadata.time_expires,
+            )
             .await?;
 
         let mut draft = Draft::create(&self.path, &path, metadata).await?;
@@ -345,7 +349,7 @@ impl Backend for LocalFsBackend {
 
         self.change_stream
             .commit_write(
-                id,
+                id.as_storage_path(),
                 RecordOrder::WriteOnce,
                 stored_size,
                 metadata.time_expires,
@@ -432,7 +436,11 @@ impl Backend for LocalFsBackend {
         )?;
         metadata.time_expires = Some(expire_at);
         self.change_stream
-            .begin_update(id, RecordOrder::WriteOnce, Some(expire_at))
+            .begin_update(
+                id.as_storage_path(),
+                RecordOrder::WriteOnce,
+                Some(expire_at),
+            )
             .await?;
 
         let mut draft = Draft::create(&self.path, &path, &metadata).await?;
@@ -445,7 +453,11 @@ impl Backend for LocalFsBackend {
         draft.publish().await?;
 
         self.change_stream
-            .commit_update(id, RecordOrder::WriteOnce, Some(expire_at))
+            .commit_update(
+                id.as_storage_path(),
+                RecordOrder::WriteOnce,
+                Some(expire_at),
+            )
             .await;
 
         Ok(SetExpiryResponse::Satisfied(expire_at))
@@ -464,7 +476,7 @@ impl Backend for LocalFsBackend {
         match tokio::fs::remove_file(&path).await {
             Ok(()) => {
                 self.change_stream
-                    .commit_delete(id, RecordOrder::WriteOnce)
+                    .commit_delete(id.as_storage_path(), RecordOrder::WriteOnce)
                     .await;
                 drop(guard);
                 remove_empty_directories(&self.path, &path).await;
@@ -488,7 +500,11 @@ impl Backend for LocalFsBackend {
         _upload_length: NonZeroU64,
     ) -> Result<Option<BackendToken>> {
         self.change_stream
-            .begin_write(id, RecordOrder::WriteOnce, metadata.time_expires)
+            .begin_write(
+                id.as_storage_path(),
+                RecordOrder::WriteOnce,
+                metadata.time_expires,
+            )
             .await?;
         let upload_id = uuid::Uuid::now_v7();
         let path = self.upload_path(upload_id);
@@ -544,7 +560,7 @@ impl Backend for LocalFsBackend {
         let (stored_size, expires_at) = upload.publish(directory).await?;
         self.change_stream
             .commit_write(
-                &session.object_id,
+                session.object_id.as_storage_path(),
                 RecordOrder::WriteOnce,
                 stored_size,
                 expires_at,
