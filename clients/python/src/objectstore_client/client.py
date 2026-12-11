@@ -176,11 +176,12 @@ class Client:
             tracking storage operations. Defaults to ``NoOpMetricsBackend`` if not
             provided.
         retries: Number of retries for failed requests. Defaults to ``3`` if not
-            specified. Connection failures are retried for every request. Read
-            failures and 502/503/504 responses are retried for GET, HEAD, PUT and
-            DELETE, but not for uploads that cannot be replayed: keyless uploads
-            (POST), and bodies compressed on the fly or read from a non-seekable
-            stream.
+            specified. Connection failures are always retried. Read failures and
+            502/503/504 responses are retried for ``get``, ``head``, ``delete``, and
+            ``put`` with a ``key``, but not for ``extend_expiry``. Uploads without
+            a ``key``, and bodies compressed on the fly or read from a non-seekable
+            stream, only retry connection failures, as they cannot be safely sent
+            again.
         timeout_ms: Read timeout in milliseconds for API requests. The read timeout
             is the maximum time to wait between consecutive read operations on the
             socket (i.e., between receiving chunks of data). Defaults to no read timeout
