@@ -218,6 +218,12 @@ class _ReadOnlyStream:
 def _direct_session(
     monkeypatch: pytest.MonkeyPatch, compression: Compression
 ) -> Session:
+    """Return a session whose uploads are direct: one request, not resumable.
+
+    Resumable uploads spool the body to a temporary file and send it in chunks
+    with their own retry loop. Disabling them makes every `put` use `_put_direct`,
+    whose retries come from the urllib3 pool policy.
+    """
     monkeypatch.setattr(urllib3.Retry, "sleep", Mock())
     return Client("http://localhost:8888").session(
         Usecase("test", compression=compression, resumable_threshold_bytes="none")
