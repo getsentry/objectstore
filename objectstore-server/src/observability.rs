@@ -84,7 +84,6 @@ pub fn init_sentry(config: &Config) -> Option<sentry::ClientInitGuard> {
     Some(guard)
 }
 
-/// Builds the minidump integration that reports native crashes of objectstore.
 fn minidump_integration(crashes_dir: &Path, tags: BTreeMap<String, String>) -> MinidumpIntegration {
     MinidumpIntegration::new()
         .crashes_dir(crashes_dir)
