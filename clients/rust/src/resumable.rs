@@ -27,7 +27,6 @@ use tokio_util::io::ReaderStream;
 pub use objectstore_types::resumable::{SessionToken, UploadProgress};
 
 use crate::instrument::{OperationSpan, record_field};
-use crate::key::generate_key;
 use crate::response::ResponseExt as _;
 use crate::{ClientStream, Compression, Error, ExpirationPolicy, ObjectKey, Session};
 
@@ -77,7 +76,12 @@ impl Session {
             ..Default::default()
         };
 
-        CreateResumableUploadBuilder::new(self.clone(), object_length, None, metadata)
+        CreateResumableUploadBuilder::new(
+            self.clone(),
+            object_length,
+            crate::key::generate_key(),
+            metadata,
+        )
     }
 
     /// Reconstructs a resumable upload handle without contacting the server.
@@ -222,7 +226,7 @@ impl ResumableUpload {
 pub struct CreateResumableUploadBuilder {
     session: Session,
     total_length: u64,
-    key: Option<ObjectKey>,
+    key: ObjectKey,
     metadata: Metadata,
 }
 
@@ -230,7 +234,7 @@ impl CreateResumableUploadBuilder {
     pub(crate) fn new(
         session: Session,
         total_length: u64,
-        key: Option<ObjectKey>,
+        key: ObjectKey,
         metadata: Metadata,
     ) -> Self {
         Self {
@@ -241,9 +245,13 @@ impl CreateResumableUploadBuilder {
         }
     }
 
-    /// Sets an explicit object key instead of generating a random one.
+    /// Sets an explicit object key instead of the random one generated when this builder was
+    /// created. An empty key keeps the generated one.
     pub fn key(mut self, key: impl Into<ObjectKey>) -> Self {
-        self.key = Some(key.into()).filter(|key| !key.is_empty());
+        let key = key.into();
+        if !key.is_empty() {
+            self.key = key;
+        }
         self
     }
 
@@ -306,14 +314,17 @@ impl CreateResumableUploadBuilder {
     ///
     /// Returns `None` when the server declines resumable uploads for this object.
     /// Callers should fall back to a regular [`Session::put`] in that case.
-    pub async fn send(mut self) -> crate::Result<Option<ResumableUpload>> {
-        let key = self.key.take().unwrap_or_else(generate_key);
-        let span =
-            OperationSpan::storage("objectstore.resumable.create", &self.session, Some(&key));
-        span.instrument(self.execute(key)).await
+    pub async fn send(self) -> crate::Result<Option<ResumableUpload>> {
+        let span = OperationSpan::storage(
+            "objectstore.resumable.create",
+            &self.session,
+            Some(&self.key),
+        );
+        span.instrument(self.execute()).await
     }
 
-    async fn execute(mut self, key: ObjectKey) -> crate::Result<Option<ResumableUpload>> {
+    async fn execute(mut self) -> crate::Result<Option<ResumableUpload>> {
+        let key = std::mem::take(&mut self.key);
         crate::metadata::normalize_keys(&mut self.metadata)?;
         let request = self
             .session

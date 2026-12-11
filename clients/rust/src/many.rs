@@ -17,7 +17,6 @@ use reqwest::multipart::{Form, Part};
 
 use crate::error::Error;
 use crate::instrument::OperationSpan;
-use crate::key::generate_key;
 use crate::metadata;
 use crate::put::{self, CompressionMode, PutBody};
 use crate::response::ResponseExt as _;
@@ -75,7 +74,7 @@ enum BatchOperation {
         accept_encoding: Vec<Compression>,
     },
     Insert {
-        key: Option<ObjectKey>,
+        key: ObjectKey,
         metadata: Metadata,
         compression: Option<CompressionMode>,
         body: PutBody,
@@ -115,7 +114,7 @@ impl From<PutBuilder> for BatchOperation {
             resumable_threshold_bytes: _,
         } = value;
         BatchOperation::Insert {
-            key: Some(key.unwrap_or_else(generate_key)),
+            key,
             metadata,
             compression,
             body,
@@ -174,7 +173,7 @@ enum OperationContext {
         accept_encoding: Vec<Compression>,
     },
     Insert {
-        key: Option<ObjectKey>,
+        key: ObjectKey,
     },
     Delete {
         key: ObjectKey,
@@ -204,12 +203,12 @@ impl From<&BatchOperation> for OperationContext {
 }
 
 impl OperationContext {
-    fn key(&self) -> Option<&str> {
+    fn key(&self) -> &str {
         match self {
             OperationContext::Get { key, .. }
+            | OperationContext::Insert { key }
             | OperationContext::Delete { key }
-            | OperationContext::Head { key } => Some(key),
-            OperationContext::Insert { key } => key.as_deref(),
+            | OperationContext::Head { key } => key,
         }
     }
 }
@@ -227,7 +226,7 @@ enum Classified {
 
 /// Creates a typed error [`OperationResult`] for the given operation context.
 fn error_result(ctx: &OperationContext, error: Error) -> OperationResult {
-    let key = ctx.key().unwrap_or("<unknown>").to_owned();
+    let key = ctx.key().to_owned();
     match ctx {
         OperationContext::Get { .. } => OperationResult::Get(key, Err(error)),
         OperationContext::Insert { .. } => OperationResult::Put(key, Err(error)),
@@ -347,7 +346,13 @@ async fn build_form(operations: Vec<BatchOperation>) -> crate::Result<Form> {
                 };
 
                 let metadata = WriteMetadata::from(metadata);
-                (Descriptor::Insert { key, metadata }, Some(payload))
+                (
+                    Descriptor::Insert {
+                        key: Some(key),
+                        metadata,
+                    },
+                    Some(payload),
+                )
             }
         };
 
@@ -583,11 +588,8 @@ fn deflate_bound(size: usize) -> usize {
     size + (size >> 12) + (size >> 14) + (size >> 25) + 7
 }
 
-fn classify_fail(key: Option<ObjectKey>, error: Error) -> Classified {
-    Classified::Failed(OperationResult::Put(
-        key.unwrap_or_else(|| "<unknown>".to_owned()),
-        Err(error),
-    ))
+fn classify_fail(key: ObjectKey, error: Error) -> Classified {
+    Classified::Failed(OperationResult::Put(key, Err(error)))
 }
 
 /// Classifies a single operation for batch processing.
@@ -695,7 +697,7 @@ async fn execute_individual(op: BatchOperation, session: &Session) -> OperationR
             compression,
             body,
         } => {
-            let error_key = key.clone().unwrap_or_else(|| "<unknown>".to_owned());
+            let error_key = key.clone();
             let put = PutBuilder {
                 // Automatic resumables are currently limited to standalone uploads.
                 resumable_threshold_bytes: None,
@@ -885,7 +887,7 @@ mod tests {
 
     fn put_with_compression(size: usize, compression: CompressionMode) -> BatchOperation {
         BatchOperation::Insert {
-            key: Some("k".to_owned()),
+            key: "k".to_owned(),
             metadata: Metadata::default(),
             compression: Some(compression),
             body: PutBody::Buffer(vec![0; size].into()),
@@ -1005,9 +1007,9 @@ mod tests {
         }
     }
 
-    fn insert(key: Option<&str>, metadata: Metadata, body: &'static [u8]) -> BatchOperation {
+    fn insert(key: &str, metadata: Metadata, body: &'static [u8]) -> BatchOperation {
         BatchOperation::Insert {
-            key: key.map(str::to_owned),
+            key: key.to_owned(),
             metadata,
             compression: None,
             body: PutBody::Buffer(Bytes::from_static(body)),
@@ -1035,8 +1037,8 @@ mod tests {
         };
         let operations = vec![
             get("a/résumé"),
-            insert(Some("b"), metadata, b"png"),
-            insert(None, Metadata::default(), b"keyless"),
+            insert("b", metadata, b"png"),
+            insert("c", Metadata::default(), b"plain"),
         ];
 
         let request = encode(operations).await;
@@ -1048,8 +1050,8 @@ mod tests {
             ("0", r#"{"kind":"get","key":"a/résumé"}"#),
             ("1", &insert),
             ("1.payload", "png"),
-            ("2", r#"{"kind":"insert","metadata":{}}"#),
-            ("2.payload", "keyless"),
+            ("2", r#"{"kind":"insert","key":"c","metadata":{}}"#),
+            ("2.payload", "plain"),
         ];
 
         let mut rest = request.as_str();
@@ -1079,10 +1081,10 @@ mod tests {
     #[tokio::test]
     async fn response_in_completion_order() {
         let operations = [
-            insert(Some("a"), Metadata::default(), b""),
+            insert("a", Metadata::default(), b""),
             get("b"),
             get("c"),
-            insert(None, Metadata::default(), b""),
+            insert("d", Metadata::default(), b""),
             delete("e"),
         ];
         let metadata = r#""metadata":{"content_type":"text/plain","custom":{"build":"1"}}"#;
@@ -1108,7 +1110,7 @@ mod tests {
         assert_matches!(results.next(), Some(Put(key, Ok(_))) if key == "a");
         assert_matches!(results.next(), Some(Get(key, Ok(None))) if key == "c");
         let failed = results.next().unwrap();
-        assert_matches!(failed, Put(_, Err(OperationFailure { status: 400, .. })));
+        assert_matches!(failed, Put(key, Err(OperationFailure { status: 400, .. })) if key == "d");
         assert_matches!(results.next(), Some(Delete(key, Ok(()))) if key == "e");
         assert!(results.next().is_none());
     }
