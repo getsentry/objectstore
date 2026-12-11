@@ -106,9 +106,6 @@ pub fn execute() -> Result<()> {
     // Sentry should be initialized before creating the async runtime.
     //
     // With crash reporting enabled, `init_sentry` re-executes this binary as a crash reporter
-    // that runs everything above again. Keep that code free of side effects that only the
-    //
-    // With crash reporting enabled, `init_sentry` re-executes this binary as a crash reporter
     // that runs all of the code above this line again, so make sure to keep that portion of
     // code free of side effects.
     let _sentry_guard = observability::init_sentry(&config);
