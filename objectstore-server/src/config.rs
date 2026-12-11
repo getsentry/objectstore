@@ -320,10 +320,10 @@ pub struct Sentry {
 
     /// Directory for native crash reports (minidumps).
     ///
-    /// When set together with [`dsn`](Self::dsn), the `run` command starts a crash reporter
-    /// process next to the server. If the server dies from a native crash, the reporter writes a
-    /// minidump to this directory and sends it to Sentry as a fatal event. The directory is
-    /// created if it does not exist and must be writable.
+    /// When set together with [`dsn`](Self::dsn), objectstore starts a crash reporter process
+    /// next to itself. If objectstore dies from a native crash, the reporter writes a minidump to
+    /// this directory and sends it to Sentry as a fatal event. The directory is created if it
+    /// does not exist and must be writable.
     ///
     /// # Default
     ///

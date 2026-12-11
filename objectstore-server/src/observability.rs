@@ -4,7 +4,7 @@
 //! instrument async tasks from the start. Tracing subscriber initialization (including the
 //! Sentry tracing layers) is handled by [`objectstore_log::init`].
 //!
-//! When [`crashes_dir`](crate::config::Sentry::crashes_dir) is set, the server reports native
+//! When [`crashes_dir`](crate::config::Sentry::crashes_dir) is set, objectstore reports native
 //! crashes to Sentry as minidumps. To do that, `sentry::init` starts a crash reporter process by
 //! re-running the current binary with the same arguments, so everything before [`init_sentry`]
 //! runs in both processes.
@@ -29,10 +29,10 @@ const CRASH_REPORTER_ENV_VAR: &str = "_OBJECTSTORE_CRASH_REPORTER_PROCESS";
 /// [`sentry::ClientInitGuard`] must be kept alive for the duration of the process;
 /// dropping it flushes the event queue and shuts down the Sentry client.
 ///
-/// When `is_server` is `true` and [`crashes_dir`](crate::config::Sentry::crashes_dir) is
-/// set, this also starts the native crash reporter. In the crash reporter process itself, this
-/// function never returns. See the [module docs](self) for details.
-pub fn init_sentry(config: &Config, is_server: bool) -> Option<sentry::ClientInitGuard> {
+/// When [`crashes_dir`](crate::config::Sentry::crashes_dir) is set, this also starts the native
+/// crash reporter. In the crash reporter process itself, this function never returns. See the
+/// [module docs](self) for details.
+pub fn init_sentry(config: &Config) -> Option<sentry::ClientInitGuard> {
     let config = &config.sentry;
     let dsn = config.dsn.as_ref()?.expose_secret().as_str();
 
@@ -68,7 +68,7 @@ pub fn init_sentry(config: &Config, is_server: bool) -> Option<sentry::ClientIni
     if let Some(server_name) = &config.server_name {
         options = options.server_name(server_name.clone());
     }
-    if is_server && let Some(crashes_dir) = &config.crashes_dir {
+    if let Some(crashes_dir) = &config.crashes_dir {
         options = options.add_integration(minidump_integration(crashes_dir, config.tags.clone()));
     }
 
@@ -84,7 +84,7 @@ pub fn init_sentry(config: &Config, is_server: bool) -> Option<sentry::ClientIni
     Some(guard)
 }
 
-/// Builds the minidump integration that reports native crashes of the server.
+/// Builds the minidump integration that reports native crashes of objectstore.
 fn minidump_integration(crashes_dir: &Path, tags: BTreeMap<String, String>) -> MinidumpIntegration {
     MinidumpIntegration::new()
         .crashes_dir(crashes_dir)

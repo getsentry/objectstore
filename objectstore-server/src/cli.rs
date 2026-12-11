@@ -108,8 +108,7 @@ pub fn execute() -> Result<()> {
     // With crash reporting enabled, `init_sentry` re-executes this binary as a crash reporter
     // that runs everything above again. Keep that code free of side effects that only the
     // server should have.
-    let is_server = matches!(args.command, Command::Run(_));
-    let _sentry_guard = observability::init_sentry(&config, is_server);
+    let _sentry_guard = observability::init_sentry(&config);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .thread_name("main-rt")
