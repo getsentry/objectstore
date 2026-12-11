@@ -324,11 +324,10 @@ impl CreateResumableUploadBuilder {
     }
 
     async fn execute(mut self) -> crate::Result<Option<ResumableUpload>> {
-        let key = std::mem::take(&mut self.key);
         crate::metadata::normalize_keys(&mut self.metadata)?;
         let request = self
             .session
-            .request(Method::PUT, &key)?
+            .request(Method::PUT, &self.key)?
             .query(&UploadTypeQuery {
                 upload_type: UploadType::Resumable,
             })
