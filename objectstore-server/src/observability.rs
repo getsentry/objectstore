@@ -3,19 +3,35 @@
 //! Call [`init_sentry`] during server startup before creating the Tokio runtime so it can
 //! instrument async tasks from the start. Tracing subscriber initialization (including the
 //! Sentry tracing layers) is handled by [`objectstore_log::init`].
+//!
+//! When [`crashes_dir`](crate::config::Sentry::crashes_dir) is set, objectstore reports native
+//! crashes to Sentry as minidumps. To do that, `sentry::init` starts a crash reporter process by
+//! re-running the current binary with the same arguments, so everything before [`init_sentry`]
+//! runs in both processes.
+
+use std::collections::BTreeMap;
+use std::path::Path;
 
 use secrecy::ExposeSecret;
+use sentry::integrations::minidump::MinidumpIntegration;
 
 use crate::config::Config;
 
 /// The full release name including the objectstore version and SHA.
 const RELEASE: &str = std::env!("OBJECTSTORE_RELEASE");
 
+/// Environment variable that marks the crash reporter process.
+const CRASH_REPORTER_ENV_VAR: &str = "_OBJECTSTORE_CRASH_REPORTER_PROCESS";
+
 /// Initializes the Sentry error-reporting client, if a DSN is configured.
 ///
 /// Returns `None` when `config.sentry.dsn` is not set. The returned
 /// [`sentry::ClientInitGuard`] must be kept alive for the duration of the process;
 /// dropping it flushes the event queue and shuts down the Sentry client.
+///
+/// When [`crashes_dir`](crate::config::Sentry::crashes_dir) is set, this also starts the native
+/// crash reporter. In the crash reporter process itself, this function never returns. See the
+/// [module docs](self) for details.
 pub fn init_sentry(config: &Config) -> Option<sentry::ClientInitGuard> {
     let config = &config.sentry;
     let dsn = config.dsn.as_ref()?.expose_secret().as_str();
@@ -52,7 +68,11 @@ pub fn init_sentry(config: &Config) -> Option<sentry::ClientInitGuard> {
     if let Some(server_name) = &config.server_name {
         options = options.server_name(server_name.clone());
     }
+    if let Some(crashes_dir) = &config.crashes_dir {
+        options = options.add_integration(minidump_integration(crashes_dir, config.tags.clone()));
+    }
 
+    // In the crash reporter process, this call never returns.
     let guard = sentry::init(options);
 
     sentry::configure_scope(|scope| {
@@ -62,4 +82,17 @@ pub fn init_sentry(config: &Config) -> Option<sentry::ClientInitGuard> {
     });
 
     Some(guard)
+}
+
+fn minidump_integration(crashes_dir: &Path, tags: BTreeMap<String, String>) -> MinidumpIntegration {
+    MinidumpIntegration::new()
+        .crashes_dir(crashes_dir)
+        .server_env_var(CRASH_REPORTER_ENV_VAR)
+        .process_name("objectstore-crash-reporter")
+        .before_capture(move |scope, path| {
+            for (k, v) in &tags {
+                scope.set_tag(k, v);
+            }
+            eprintln!("captured minidump at {}", path.display());
+        })
 }

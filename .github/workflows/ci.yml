@@ -306,7 +306,7 @@ jobs:
 
       - name: Split Debug Info
         run: |
-          llvm-objcopy --only-keep-debug objectstore objectstore.debug
+          cp objectstore objectstore.debug
           llvm-objcopy --strip-debug --strip-unneeded objectstore
           llvm-objcopy --add-gnu-debuglink objectstore.debug objectstore
 

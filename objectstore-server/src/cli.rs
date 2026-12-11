@@ -99,12 +99,15 @@ pub fn execute() -> Result<()> {
 
     let config = Config::load(args.config.as_deref())?;
 
-    // Ensure a rustls crypto provider is installed, required in the Docker image.
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("Failed to install rustls crypto provider"))?;
 
     // Sentry should be initialized before creating the async runtime.
+    //
+    // With crash reporting enabled, `init_sentry` re-executes this binary as a crash reporter
+    // that runs all of the code above this line again, so make sure to keep that portion of
+    // code free of side effects.
     let _sentry_guard = observability::init_sentry(&config);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()

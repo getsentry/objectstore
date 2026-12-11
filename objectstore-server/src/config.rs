@@ -318,6 +318,22 @@ pub struct Sentry {
     /// `OS__SENTRY__TRANSPORT_CHANNEL_CAPACITY`
     pub transport_channel_capacity: usize,
 
+    /// Directory for native crash reports (minidumps).
+    ///
+    /// When set together with [`dsn`](Self::dsn), objectstore starts a crash reporter process
+    /// next to itself. If objectstore dies from a native crash, the reporter writes a minidump to
+    /// this directory and sends it to Sentry as a fatal event. The directory is created if it
+    /// does not exist and must be writable.
+    ///
+    /// # Default
+    ///
+    /// `None` (crash reporting disabled)
+    ///
+    /// # Environment Variable
+    ///
+    /// `OS__SENTRY__CRASHES_DIR`
+    pub crashes_dir: Option<PathBuf>,
+
     /// Additional tags to attach to all Sentry events.
     ///
     /// Key-value pairs that are sent as tags with every event reported to Sentry. Useful for adding
@@ -379,6 +395,7 @@ impl Default for Sentry {
             attach_stacktrace: false,
             debug: false,
             transport_channel_capacity: 60,
+            crashes_dir: None,
             tags: BTreeMap::new(),
         }
     }
@@ -999,6 +1016,7 @@ mod tests {
                 sample_rate: 0.5
                 traces_sample_rate: 0.5
                 attach_stacktrace: true
+                crashes_dir: /tmp/crashes
             service:
                 background_queue: 2048
             "#,
@@ -1023,6 +1041,10 @@ mod tests {
             assert_eq!(config.sentry.sample_rate, 0.5);
             assert_eq!(config.sentry.traces_sample_rate, 0.5);
             assert!(config.sentry.attach_stacktrace);
+            assert_eq!(
+                config.sentry.crashes_dir.as_deref(),
+                Some(Path::new("/tmp/crashes"))
+            );
             assert_eq!(config.service.background_queue, 2048);
 
             Ok(())
