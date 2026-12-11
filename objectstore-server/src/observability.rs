@@ -4,13 +4,9 @@
 //! instrument async tasks from the start. Tracing subscriber initialization (including the
 //! Sentry tracing layers) is handled by [`objectstore_log::init`].
 //!
-//! # Native crash reporting
-//!
 //! When [`crashes_dir`] is set, the server reports native crashes to Sentry as minidumps. To do
 //! that, `sentry::init` starts a crash reporter process by re-running the current binary with
 //! the same arguments, so everything before [`init_sentry`] runs in both processes.
-//!
-//! [`crashes_dir`]: crate::config::Sentry::crashes_dir
 
 use std::collections::BTreeMap;
 use std::path::Path;
