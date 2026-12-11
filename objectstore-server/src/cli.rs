@@ -108,10 +108,9 @@ pub fn execute() -> Result<()> {
         .install_default()
         .map_err(|_| anyhow::anyhow!("Failed to install rustls crypto provider"))?;
 
-    // Sentry should be initialized before creating the async runtime. Only the server gets a
-    // crash reporter, so `healthcheck` runs do not spawn one each.
-    let crash_reporting = matches!(args.command, Command::Run(_));
-    let _sentry_guard = observability::init_sentry(&config, crash_reporting);
+    // Sentry should be initialized before creating the async runtime.
+    let is_server = matches!(args.command, Command::Run(_));
+    let _sentry_guard = observability::init_sentry(&config, is_server);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .thread_name("main-rt")

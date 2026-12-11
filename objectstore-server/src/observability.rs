@@ -6,19 +6,11 @@
 //!
 //! # Native crash reporting
 //!
-//! With `crash_reporting` enabled and [`crashes_dir`] set, [`init_sentry`] adds the SDK's
-//! minidump integration. Inside `sentry::init`, the integration re-executes the current binary
-//! with the same arguments as a crash reporter process. That process runs `main` up to
-//! `sentry::init`, then serves minidump requests and exits without returning. Everything that
-//! runs before [`init_sentry`] therefore runs in both processes and must not have side effects
-//! that only the server should have.
-//!
-//! The crash reporter does not receive scope changes from the server, since syncing them over
-//! IPC costs a message per change. Crash events carry the client options (release,
-//! environment, server name) and the configured [`tags`] only.
+//! When [`crashes_dir`] is set, the server reports native crashes to Sentry as minidumps. To do
+//! that, `sentry::init` starts a crash reporter process by re-running the current binary with
+//! the same arguments, so everything before [`init_sentry`] runs in both processes.
 //!
 //! [`crashes_dir`]: crate::config::Sentry::crashes_dir
-//! [`tags`]: crate::config::Sentry::tags
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -40,10 +32,10 @@ const CRASH_REPORTER_ENV_VAR: &str = "_OBJECTSTORE_CRASH_REPORTER_PROCESS";
 /// [`sentry::ClientInitGuard`] must be kept alive for the duration of the process;
 /// dropping it flushes the event queue and shuts down the Sentry client.
 ///
-/// When `crash_reporting` is `true` and [`crashes_dir`](crate::config::Sentry::crashes_dir) is
+/// When `is_server` is `true` and [`crashes_dir`](crate::config::Sentry::crashes_dir) is
 /// set, this also starts the native crash reporter. In the crash reporter process itself, this
 /// function never returns. See the [module docs](self) for details.
-pub fn init_sentry(config: &Config, crash_reporting: bool) -> Option<sentry::ClientInitGuard> {
+pub fn init_sentry(config: &Config, is_server: bool) -> Option<sentry::ClientInitGuard> {
     let config = &config.sentry;
     let dsn = config.dsn.as_ref()?.expose_secret().as_str();
 
@@ -79,7 +71,7 @@ pub fn init_sentry(config: &Config, crash_reporting: bool) -> Option<sentry::Cli
     if let Some(server_name) = &config.server_name {
         options = options.server_name(server_name.clone());
     }
-    if crash_reporting && let Some(crashes_dir) = &config.crashes_dir {
+    if is_server && let Some(crashes_dir) = &config.crashes_dir {
         options = options.add_integration(minidump_integration(crashes_dir, &config.tags));
     }
 
@@ -96,9 +88,6 @@ pub fn init_sentry(config: &Config, crash_reporting: bool) -> Option<sentry::Cli
 }
 
 /// Builds the minidump integration that reports native crashes of the server.
-///
-/// Scope sync is deliberately not used, so the configured `tags` are applied in the crash
-/// reporter right before the crash event is sent.
 fn minidump_integration(
     crashes_dir: &Path,
     tags: &BTreeMap<String, String>,
@@ -112,7 +101,6 @@ fn minidump_integration(
             for (k, v) in &tags {
                 scope.set_tag(k, v);
             }
-            // Logging is not initialized in the crash reporter process.
             eprintln!("captured minidump at {}", path.display());
         })
 }
