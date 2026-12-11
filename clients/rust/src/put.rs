@@ -17,6 +17,7 @@ use tokio_util::io::{ReaderStream, StreamReader};
 pub use objectstore_types::metadata::{Compression, ExpirationPolicy};
 
 use crate::instrument::{OperationSpan, debug, record_field};
+use crate::key::generate_key;
 use crate::metadata;
 use crate::response::ResponseExt as _;
 use crate::resumable::CreateResumableUploadBuilder;
@@ -81,7 +82,7 @@ impl Session {
                 .usecase()
                 .compression()
                 .map(CompressionMode::Compress),
-            key: None,
+            key: generate_key(),
             resumable_threshold_bytes: self.scope.usecase().resumable_threshold_bytes(),
             body,
         }
@@ -159,7 +160,7 @@ pub struct PutBuilder {
     pub(crate) session: Session,
     pub(crate) metadata: Metadata,
     pub(crate) compression: Option<CompressionMode>,
-    pub(crate) key: Option<ObjectKey>,
+    pub(crate) key: ObjectKey,
     pub(crate) body: PutBody,
     pub(crate) resumable_threshold_bytes: Option<u64>,
 }
@@ -185,10 +186,14 @@ impl PutBuilder {
 
     /// Sets an explicit object key.
     ///
-    /// If a key is specified, the object will be stored under that key. Otherwise, the Objectstore
-    /// server will automatically assign a random key, which is then returned from this request.
+    /// If a key is specified, the object will be stored under that key. Otherwise, the object is
+    /// stored under a random key that the client generated when this builder was created, which
+    /// is then returned from this request. An empty key keeps the generated one.
     pub fn key(mut self, key: impl Into<ObjectKey>) -> Self {
-        self.key = Some(key.into()).filter(|k| !k.is_empty());
+        let key = key.into();
+        if !key.is_empty() {
+            self.key = key;
+        }
         self
     }
 
@@ -405,17 +410,13 @@ fn compress(reader: impl AsyncBufRead + Send + 'static, compression: Compression
 impl PutBuilder {
     /// Sends the built put request to the upstream service.
     pub async fn send(self) -> crate::Result<PutResponse> {
-        let span = OperationSpan::storage("objectstore.put", &self.session, self.key.as_deref());
+        let span = OperationSpan::storage("objectstore.put", &self.session, Some(&self.key));
         span.instrument(self.execute()).await
     }
 
     async fn execute(mut self) -> crate::Result<PutResponse> {
+        let key = self.key;
         metadata::normalize_keys(&mut self.metadata)?;
-
-        let method = match self.key {
-            Some(_) => reqwest::Method::PUT,
-            None => reqwest::Method::POST,
-        };
 
         self.metadata.compression = self.compression.map(CompressionMode::compression);
         record_field(
@@ -438,7 +439,7 @@ impl PutBuilder {
             let create = CreateResumableUploadBuilder::new(
                 self.session.clone(),
                 body.len(),
-                self.key.clone(),
+                key.clone(),
                 self.metadata,
             );
             match create.send().await {
@@ -455,9 +456,7 @@ impl PutBuilder {
         }
 
         let EncodedBody { body, length } = prepared.into_reqwest_body(self.compression).await?;
-        let mut builder = self
-            .session
-            .request(method, self.key.as_deref().unwrap_or_default())?;
+        let mut builder = self.session.request(reqwest::Method::PUT, &key)?;
         builder = builder.headers(headers);
         if let Some(length) = length {
             builder = builder.header(CONTENT_LENGTH, length);

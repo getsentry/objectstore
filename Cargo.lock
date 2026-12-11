@@ -3125,6 +3125,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
  "zstd",
  "zstd-safe",
 ]
