@@ -97,15 +97,21 @@ pub fn execute() -> Result<()> {
         return Ok(());
     }
 
+    // With crash reporting enabled, `init_sentry` re-executes this binary as a crash reporter
+    // that runs everything up to `init_sentry` again. Keep the code above it free of side
+    // effects that only the server should have.
     let config = Config::load(args.config.as_deref())?;
 
-    // Ensure a rustls crypto provider is installed, required in the Docker image.
+    // Ensure a rustls crypto provider is installed, required in the Docker image. The crash
+    // reporter needs it too, to upload minidumps.
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("Failed to install rustls crypto provider"))?;
 
-    // Sentry should be initialized before creating the async runtime.
-    let _sentry_guard = observability::init_sentry(&config);
+    // Sentry should be initialized before creating the async runtime. Only the server gets a
+    // crash reporter, so `healthcheck` runs do not spawn one each.
+    let crash_reporting = matches!(args.command, Command::Run(_));
+    let _sentry_guard = observability::init_sentry(&config, crash_reporting);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .thread_name("main-rt")
