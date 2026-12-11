@@ -152,6 +152,9 @@ jobs:
       - name: Run tests with coverage
         run: uv run pytest clients/python --cov=clients/python/src --cov-report=xml:python-coverage.xml
 
+      - name: Run workflow script tests
+        run: uv run pytest .github/workflows/scripts
+
       - name: Upload Python coverage
         uses: codecov/codecov-action@v5
         continue-on-error: true
@@ -305,16 +308,9 @@ jobs:
           cp target/${{ matrix.target }}/release/objectstore ./objectstore
 
       - name: Split Debug Info
-        run: |
-          llvm-objcopy --only-keep-debug objectstore objectstore.debug
-          llvm-objcopy --strip-debug --strip-unneeded objectstore
-          llvm-objcopy --add-gnu-debuglink objectstore.debug objectstore
-
-          sentry-cli difutil bundle-sources objectstore.debug
-          zip objectstore-debug.zip objectstore.debug
-
-          mkdir -p /tmp/artifacts/${{ matrix.platform }}
-          mv objectstore-debug.zip objectstore.src.zip /tmp/artifacts/${{ matrix.platform }}/
+        env:
+          OUTPUT_DIR: /tmp/artifacts/${{ matrix.platform }}
+        run: python3 .github/workflows/scripts/split_debug_info.py objectstore "$OUTPUT_DIR"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
