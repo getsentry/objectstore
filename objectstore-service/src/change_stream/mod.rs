@@ -21,6 +21,8 @@ use crate::registry::Version;
 #[cfg(feature = "storage-cogs")]
 mod cost_tracker;
 mod factory;
+#[cfg(test)]
+pub(crate) mod testing;
 
 #[cfg(feature = "storage-cogs")]
 pub use cost_tracker::CostTrackerStream;
@@ -162,7 +164,7 @@ pub trait ChangeStream: fmt::Debug + Send + Sync + 'static {
 ///
 /// Records may be delivered out of order, so consumers that derive state from them need
 /// to know how records for the same key relate to each other.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordOrder {
     /// The key is mutable. Apply its records in `(generation, metageneration)` order.
     ///
