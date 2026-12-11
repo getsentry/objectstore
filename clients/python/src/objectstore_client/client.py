@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import uuid
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
@@ -119,6 +120,11 @@ class Usecase:
         return self._name
 
 
+def _generate_key() -> str:
+    """Generate a random object key, like the server does for keyless uploads."""
+    return str(uuid.uuid4())
+
+
 # Connect timeout used unless overridden in connection parameters.
 DEFAULT_CONNECT_TIMEOUT = 0.1
 
@@ -178,10 +184,9 @@ class Client:
         retries: Number of retries for failed requests. Defaults to ``3`` if not
             specified. Connection failures are always retried. Read failures and
             502/503/504 responses are retried for ``get``, ``head``, ``delete``, and
-            ``put`` with a ``key``, but not for ``extend_expiry``. Uploads without
-            a ``key``, and bodies compressed on the fly or read from a non-seekable
-            stream, only retry connection failures, as they cannot be safely sent
-            again.
+            ``put``, but not for ``extend_expiry``. Bodies compressed on the fly or
+            read from a non-seekable stream only retry connection failures, as they
+            cannot be safely sent again.
         timeout_ms: Read timeout in milliseconds for API requests. The read timeout
             is the maximum time to wait between consecutive read operations on the
             socket (i.e., between receiving chunks of data). Defaults to no read timeout
@@ -429,8 +434,9 @@ class Session:
         """
         Uploads the given `contents` to blob storage.
 
-        If no `key` is provided, one will be automatically generated and returned
-        from this function.
+        If no `key` is provided, a random one is generated and returned from this
+        function. The client generates it before sending, so retrying the upload
+        overwrites the same object instead of creating a new one.
 
         The client will select the Usecase's configured compression if none is given
         explicitly. This can be overridden by explicitly giving a `compress` argument.
@@ -501,11 +507,10 @@ class Session:
             filename=filename,
         )
 
-        if key == "":
-            key = None
+        key = key or _generate_key()
 
         with (
-            storage_span("put", self._usecase, self._scope) as span,
+            storage_span("put", self._usecase, self._scope, key=key) as span,
             measure_storage_operation(
                 self._metrics_backend, "put", self._usecase.name
             ) as metrics,
@@ -562,8 +567,6 @@ class Session:
             if encoding != "none" and compressed_size is not None:
                 metrics.record_compressed_size(compressed_size, encoding)
 
-            # Set after the response, since the key may be server-generated.
-            span.set_attribute("objectstore.key", result_key)
             span.set_attribute("objectstore.compression", encoding)
             if metrics.uncompressed_size is not None:
                 span.set_attribute(
@@ -578,7 +581,7 @@ class Session:
     def _put_direct(
         self,
         contents: bytes | IO[bytes],
-        key: str | None,
+        key: str,
         headers: dict[str, str],
         compression: Compression,
     ) -> tuple[str, int | None, int | None]:
@@ -605,7 +608,7 @@ class Session:
                     )
 
                 response = self._pool.request(
-                    "POST" if not key else "PUT",
+                    "PUT",
                     self._make_url(key),
                     body=body,
                     headers=headers,
@@ -976,17 +979,15 @@ class Session:
         )
         headers["Upload-Length"] = str(object_length)
 
-        key = key or None
+        key = key or _generate_key()
         with (
-            storage_span(
-                "resumable.create", self._usecase, self._scope, key=key
-            ) as span,
+            storage_span("resumable.create", self._usecase, self._scope, key=key),
             measure_storage_operation(
                 self._metrics_backend, "resumable.create", self._usecase.name
             ),
         ):
             response = self._pool.request(
-                "PUT" if key else "POST",
+                "PUT",
                 f"{self._make_url(key)}?upload_type=resumable",
                 headers=headers,
                 preload_content=True,
@@ -996,7 +997,6 @@ class Session:
                 return None
             raise_for_status(response)
             res = response.json()
-            span.set_attribute("objectstore.key", res["key"])
             return _resumable.ResumableUpload(
                 self,
                 res["key"],
