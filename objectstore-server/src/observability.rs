@@ -69,7 +69,7 @@ pub fn init_sentry(config: &Config, is_server: bool) -> Option<sentry::ClientIni
         options = options.server_name(server_name.clone());
     }
     if is_server && let Some(crashes_dir) = &config.crashes_dir {
-        options = options.add_integration(minidump_integration(crashes_dir, &config.tags));
+        options = options.add_integration(minidump_integration(crashes_dir, config.tags.clone()));
     }
 
     // In the crash reporter process, this call never returns.
@@ -85,11 +85,7 @@ pub fn init_sentry(config: &Config, is_server: bool) -> Option<sentry::ClientIni
 }
 
 /// Builds the minidump integration that reports native crashes of the server.
-fn minidump_integration(
-    crashes_dir: &Path,
-    tags: &BTreeMap<String, String>,
-) -> MinidumpIntegration {
-    let tags = tags.clone();
+fn minidump_integration(crashes_dir: &Path, tags: BTreeMap<String, String>) -> MinidumpIntegration {
     MinidumpIntegration::new()
         .crashes_dir(crashes_dir)
         .server_env_var(CRASH_REPORTER_ENV_VAR)
