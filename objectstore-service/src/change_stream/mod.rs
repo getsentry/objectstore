@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use objectstore_types::time::Timestamp;
 
-use crate::id::ObjectId;
+use crate::id::StoragePath;
 use crate::registry::Version;
 
 #[cfg(feature = "storage-cogs")]
@@ -76,7 +76,11 @@ fn default_sample_rate() -> f64 {
     1.0
 }
 
-/// Publishes the changes a single backend makes to the objects it stores.
+/// Publishes the changes a single backend makes to the entries it stores.
+///
+/// Every change names the [`StoragePath`] the backend touched. Its [`Namespace`](crate::id::Namespace)
+/// tells an object apart from internal entries kept for the same ID, such as resumable upload
+/// markers.
 ///
 /// Backends call `begin_*` before a storage operation that creates data or extends its
 /// lifetime, and `commit_*` after a storage operation succeeds. A failed `begin_*` fails
@@ -96,52 +100,52 @@ fn default_sample_rate() -> f64 {
 /// See [module docs](self).
 #[async_trait::async_trait]
 pub trait ChangeStream: fmt::Debug + Send + Sync + 'static {
-    /// Announces that `id` is about to be written. Used for new writes and overwrites.
+    /// Announces that `path` is about to be written. Used for new writes and overwrites.
     async fn begin_write(
         &self,
-        id: &ObjectId,
+        path: StoragePath<'_>,
         order: RecordOrder,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
-        let _ = (id, order, expires_at);
+        let _ = (path, order, expires_at);
         Ok(())
     }
 
-    /// Reports that `id` now occupies `size` bytes. Used for new writes and overwrites.
+    /// Reports that `path` now occupies `size` bytes. Used for new writes and overwrites.
     async fn commit_write(
         &self,
-        id: &ObjectId,
+        path: StoragePath<'_>,
         order: RecordOrder,
         size: u64,
         expires_at: Option<Timestamp>,
     ) {
-        let _ = (id, order, size, expires_at);
+        let _ = (path, order, size, expires_at);
     }
 
-    /// Announces that `id`'s expiration is about to move out to `expires_at`.
+    /// Announces that `path`'s expiration is about to move out to `expires_at`.
     async fn begin_update(
         &self,
-        id: &ObjectId,
+        path: StoragePath<'_>,
         order: RecordOrder,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
-        let _ = (id, order, expires_at);
+        let _ = (path, order, expires_at);
         Ok(())
     }
 
-    /// Reports that `id`'s expiration moved, with its stored size unchanged.
+    /// Reports that `path`'s expiration moved, with its stored size unchanged.
     async fn commit_update(
         &self,
-        id: &ObjectId,
+        path: StoragePath<'_>,
         order: RecordOrder,
         expires_at: Option<Timestamp>,
     ) {
-        let _ = (id, order, expires_at);
+        let _ = (path, order, expires_at);
     }
 
-    /// Reports that `id` was deleted explicitly. Does not account for automatic GC.
-    async fn commit_delete(&self, id: &ObjectId, order: RecordOrder) {
-        let _ = (id, order);
+    /// Reports that `path` was deleted explicitly. Does not account for automatic GC.
+    async fn commit_delete(&self, path: StoragePath<'_>, order: RecordOrder) {
+        let _ = (path, order);
     }
 
     /// Blocks until reported records have been delivered, or `timeout` elapses.
@@ -219,8 +223,8 @@ impl ChangeStream for NoopStream {
     async fn join(&self, _timeout: Duration) {}
 }
 
-/// Reads a scope value off `id` as an integer, if present and well-formed.
+/// Reads a scope value off `path` as an integer, if present and well-formed.
 #[cfg(feature = "storage-cogs")]
-fn scope_id(id: &ObjectId, scope: &str) -> Option<u64> {
-    id.scopes().get_value(scope)?.parse().ok()
+fn scope_id(path: StoragePath<'_>, scope: &str) -> Option<u64> {
+    path.id().scopes().get_value(scope)?.parse().ok()
 }

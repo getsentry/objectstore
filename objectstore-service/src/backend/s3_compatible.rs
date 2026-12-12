@@ -395,7 +395,11 @@ impl<T: TokenProvider> Backend for S3CompatibleBackend<T> {
     ) -> Result<PutResponse> {
         objectstore_log::debug!("Writing to s3_compatible backend");
         self.change_stream
-            .begin_write(id, RecordOrder::WriteOnce, metadata.time_expires)
+            .begin_write(
+                id.as_storage_path(),
+                RecordOrder::WriteOnce,
+                metadata.time_expires,
+            )
             .await?;
         let headers = metadata_to_gcs_headers(metadata, GCS_CUSTOM_PREFIX)
             .context(ErrorKind::InvalidMetadata, "encoding S3 object metadata")?;
@@ -417,7 +421,7 @@ impl<T: TokenProvider> Backend for S3CompatibleBackend<T> {
 
         self.change_stream
             .commit_write(
-                id,
+                id.as_storage_path(),
                 RecordOrder::WriteOnce,
                 metadata_size + payload_size.load(Ordering::Relaxed),
                 metadata.time_expires,
@@ -499,14 +503,22 @@ impl<T: TokenProvider> Backend for S3CompatibleBackend<T> {
         )?;
         metadata.time_expires = Some(expire_at);
         self.change_stream
-            .begin_update(id, RecordOrder::WriteOnce, Some(expire_at))
+            .begin_update(
+                id.as_storage_path(),
+                RecordOrder::WriteOnce,
+                Some(expire_at),
+            )
             .await?;
         let outcome = self
             .update_metadata(id, &metadata, expire_at, &etag)
             .await?;
         if matches!(outcome, SetExpiryResponse::Satisfied(_)) {
             self.change_stream
-                .commit_update(id, RecordOrder::WriteOnce, Some(expire_at))
+                .commit_update(
+                    id.as_storage_path(),
+                    RecordOrder::WriteOnce,
+                    Some(expire_at),
+                )
                 .await;
         }
 
@@ -543,7 +555,7 @@ impl<T: TokenProvider> Backend for S3CompatibleBackend<T> {
         // If the object didn't exist in the first place, this emits a spurious message
         // due to S3 returning 204 to DELETEs whether the object existed or not.
         self.change_stream
-            .commit_delete(id, RecordOrder::WriteOnce)
+            .commit_delete(id.as_storage_path(), RecordOrder::WriteOnce)
             .await;
 
         Ok(())

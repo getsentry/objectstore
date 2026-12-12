@@ -33,6 +33,11 @@
 //! ```
 //!
 //! For example: `attachments/org.17/project.42/objects/abc123`
+//!
+//! The `objects` segment is the [`Namespace`] of the path. Backends keep internal entries for an
+//! ID, such as resumable upload markers, in other namespaces so they never collide with objects.
+//! A [`StoragePath`] carries its namespace, so consumers like the
+//! [`ChangeStream`](crate::change_stream::ChangeStream) can tell the two apart.
 
 use std::fmt;
 
@@ -209,41 +214,86 @@ impl ObjectId {
         self.context.scopes.iter()
     }
 
-    /// Returns a view that formats this ID as a storage path.
+    /// Returns the path of this object in the [`Namespace::Objects`] namespace.
     ///
     /// This will format a hierarchical path in the format
-    /// `{usecase}/{scope1.key}.{scope1.value}/.../{key}` that is intended to be used by backends to
-    /// reference the object in a storage system.
-    pub fn as_storage_path(&self) -> AsStoragePath<'_> {
-        AsStoragePath {
-            inner: self,
-            namespace: KEY_DELIMITER,
+    /// `{usecase}/{scope1.key}.{scope1.value}/.../objects/{key}` that is intended to be used by
+    /// backends to reference the object in a storage system.
+    pub fn as_storage_path(&self) -> StoragePath<'_> {
+        StoragePath {
+            id: self,
+            namespace: Namespace::Objects,
         }
     }
 
-    /// Returns the internal upload-marker path for this revision, outside the object namespace.
-    pub(crate) fn as_upload_path(&self) -> AsStoragePath<'_> {
-        AsStoragePath {
-            inner: self,
-            namespace: "uploads",
+    /// Returns the path of this ID in the internal [`Namespace::Uploads`] namespace.
+    pub(crate) fn as_upload_path(&self) -> StoragePath<'_> {
+        StoragePath {
+            id: self,
+            namespace: Namespace::Uploads,
         }
     }
 }
 
-/// A view returned by [`ObjectId::as_storage_path`].
-#[derive(Debug)]
-pub struct AsStoragePath<'a> {
-    inner: &'a ObjectId,
-    namespace: &'static str,
+/// A storage namespace within an object context.
+///
+/// Every [`ObjectId`] can be placed in any namespace. Paths in different namespaces never collide,
+/// so a backend can keep internal bookkeeping for an ID next to, but separate from, the object
+/// itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Namespace {
+    /// Objects as clients see them. See [`ObjectId::as_storage_path`].
+    Objects,
+    /// Internal markers for ongoing resumable uploads.
+    Uploads,
 }
 
-impl fmt::Display for AsStoragePath<'_> {
+impl Namespace {
+    /// Returns the path segment that separates scopes from the key in this namespace.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Namespace::Objects => KEY_DELIMITER,
+            Namespace::Uploads => "uploads",
+        }
+    }
+}
+
+impl fmt::Display for Namespace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/", self.inner.context.usecase)?;
-        if !self.inner.context.scopes.is_empty() {
-            write!(f, "{}/", self.inner.context.scopes.as_storage_path())?;
+        f.write_str(self.as_str())
+    }
+}
+
+/// The location of an [`ObjectId`] within one [`Namespace`] of a storage backend.
+///
+/// Formats as `{usecase}/{scopes}/{namespace}/{key}`. [`ObjectId::as_storage_path`] returns the
+/// path of the object itself. A [`ChangeStream`](crate::change_stream::ChangeStream) receives
+/// one to learn exactly which entry a backend touched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StoragePath<'a> {
+    id: &'a ObjectId,
+    namespace: Namespace,
+}
+
+impl<'a> StoragePath<'a> {
+    /// Returns the ID this path was derived from.
+    pub fn id(&self) -> &'a ObjectId {
+        self.id
+    }
+
+    /// Returns the namespace this path points into.
+    pub fn namespace(&self) -> Namespace {
+        self.namespace
+    }
+}
+
+impl fmt::Display for StoragePath<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/", self.id.context.usecase)?;
+        if !self.id.context.scopes.is_empty() {
+            write!(f, "{}/", self.id.context.scopes.as_storage_path())?;
         }
-        write!(f, "{}/{}", self.namespace, self.inner.key)
+        write!(f, "{}/{}", self.namespace, self.id.key)
     }
 }
 
