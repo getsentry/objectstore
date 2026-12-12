@@ -95,7 +95,7 @@ use crate::backend::common::{
     self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, PutResponse, SetExpiryResponse,
 };
 use crate::change_stream::{
-    ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
+    ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, RecordOrder, flush_change_stream,
 };
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::id::ObjectId;
@@ -321,7 +321,7 @@ impl Backend for LocalFsBackend {
         let path = self.path(id);
         objectstore_log::debug!(path=%path.display(), "Writing to local_fs backend");
         self.change_stream
-            .begin_write(id, metadata.time_expires)
+            .begin_write(id, RecordOrder::WriteOnce, metadata.time_expires)
             .await?;
 
         let mut draft = Draft::create(&self.path, &path, metadata).await?;
@@ -344,7 +344,12 @@ impl Backend for LocalFsBackend {
         draft.publish().await?;
 
         self.change_stream
-            .commit_write(id, stored_size, metadata.time_expires)
+            .commit_write(
+                id,
+                RecordOrder::WriteOnce,
+                stored_size,
+                metadata.time_expires,
+            )
             .await;
 
         Ok(())
@@ -426,7 +431,9 @@ impl Backend for LocalFsBackend {
             expire_at,
         )?;
         metadata.time_expires = Some(expire_at);
-        self.change_stream.begin_update(id, Some(expire_at)).await?;
+        self.change_stream
+            .begin_update(id, RecordOrder::WriteOnce, Some(expire_at))
+            .await?;
 
         let mut draft = Draft::create(&self.path, &path, &metadata).await?;
         tokio::io::copy(&mut reader, draft.writer()).await.context(
@@ -437,7 +444,9 @@ impl Backend for LocalFsBackend {
         draft.prepare().await?;
         draft.publish().await?;
 
-        self.change_stream.commit_update(id, Some(expire_at)).await;
+        self.change_stream
+            .commit_update(id, RecordOrder::WriteOnce, Some(expire_at))
+            .await;
 
         Ok(SetExpiryResponse::Satisfied(expire_at))
     }
@@ -454,7 +463,9 @@ impl Backend for LocalFsBackend {
         let path = self.path(id);
         match tokio::fs::remove_file(&path).await {
             Ok(()) => {
-                self.change_stream.commit_delete(id).await;
+                self.change_stream
+                    .commit_delete(id, RecordOrder::WriteOnce)
+                    .await;
                 drop(guard);
                 remove_empty_directories(&self.path, &path).await;
             }
@@ -477,7 +488,7 @@ impl Backend for LocalFsBackend {
         _upload_length: NonZeroU64,
     ) -> Result<Option<BackendToken>> {
         self.change_stream
-            .begin_write(id, metadata.time_expires)
+            .begin_write(id, RecordOrder::WriteOnce, metadata.time_expires)
             .await?;
         let upload_id = uuid::Uuid::now_v7();
         let path = self.upload_path(upload_id);
@@ -532,7 +543,12 @@ impl Backend for LocalFsBackend {
         let directory = DraftDirectory::new(&self.path, &self.path(&session.object_id));
         let (stored_size, expires_at) = upload.publish(directory).await?;
         self.change_stream
-            .commit_write(&session.object_id, stored_size, expires_at)
+            .commit_write(
+                &session.object_id,
+                RecordOrder::WriteOnce,
+                stored_size,
+                expires_at,
+            )
             .await;
         Ok(UploadProgress::Complete)
     }

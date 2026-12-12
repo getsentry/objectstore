@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use objectstore_types::time::Timestamp;
 
 use crate::id::ObjectId;
+use crate::registry::Version;
 
 #[cfg(feature = "storage-cogs")]
 mod cost_tracker;
@@ -89,6 +90,9 @@ fn default_sample_rate() -> f64 {
 /// Consider spawning and independent task or using a queue in your implementation of the
 /// methods if you only need best-effort delivery.
 ///
+/// Every method but [`join`](Self::join) takes a [`RecordOrder`] that tells consumers how
+/// to order the records reported for each key.
+///
 /// See [module docs](self).
 #[async_trait::async_trait]
 pub trait ChangeStream: fmt::Debug + Send + Sync + 'static {
@@ -96,35 +100,48 @@ pub trait ChangeStream: fmt::Debug + Send + Sync + 'static {
     async fn begin_write(
         &self,
         id: &ObjectId,
+        order: RecordOrder,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
-        let _ = (id, expires_at);
+        let _ = (id, order, expires_at);
         Ok(())
     }
 
     /// Reports that `id` now occupies `size` bytes. Used for new writes and overwrites.
-    async fn commit_write(&self, id: &ObjectId, size: u64, expires_at: Option<Timestamp>) {
-        let _ = (id, size, expires_at);
+    async fn commit_write(
+        &self,
+        id: &ObjectId,
+        order: RecordOrder,
+        size: u64,
+        expires_at: Option<Timestamp>,
+    ) {
+        let _ = (id, order, size, expires_at);
     }
 
     /// Announces that `id`'s expiration is about to move out to `expires_at`.
     async fn begin_update(
         &self,
         id: &ObjectId,
+        order: RecordOrder,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
-        let _ = (id, expires_at);
+        let _ = (id, order, expires_at);
         Ok(())
     }
 
     /// Reports that `id`'s expiration moved, with its stored size unchanged.
-    async fn commit_update(&self, id: &ObjectId, expires_at: Option<Timestamp>) {
-        let _ = (id, expires_at);
+    async fn commit_update(
+        &self,
+        id: &ObjectId,
+        order: RecordOrder,
+        expires_at: Option<Timestamp>,
+    ) {
+        let _ = (id, order, expires_at);
     }
 
     /// Reports that `id` was deleted explicitly. Does not account for automatic GC.
-    async fn commit_delete(&self, id: &ObjectId) {
-        let _ = id;
+    async fn commit_delete(&self, id: &ObjectId, order: RecordOrder) {
+        let _ = (id, order);
     }
 
     /// Blocks until reported records have been delivered, or `timeout` elapses.
@@ -135,6 +152,30 @@ pub trait ChangeStream: fmt::Debug + Send + Sync + 'static {
     /// Awaited from [`Backend::join`](crate::backend::common::Backend::join) so records
     /// reported just before shutdown are not lost.
     async fn join(&self, timeout: Duration);
+}
+
+/// How a consumer orders the [`ChangeStream`] records reported for one key.
+///
+/// Records may be delivered out of order, so consumers that derive state from them need
+/// to know how records for the same key relate to each other.
+#[derive(Clone, Copy, Debug)]
+pub enum RecordOrder {
+    /// The key is mutable. Apply its records in `(generation, metageneration)` order.
+    ///
+    /// This is the [`Version`] the change stamps on the key: the new version for writes
+    /// and deletes, and the patched version for updates.
+    Versioned(Version),
+    /// The key is written at most once, its expiry only grows, and its deletion is
+    /// final, so its records can be applied in any order.
+    ///
+    /// Long-term backends report this for the unique revision keys they store.
+    WriteOnce,
+    /// The key is mutable but its backend does not track a [`Version`] for it yet, so
+    /// consumers have no way to order its records.
+    ///
+    /// Temporary: high-volume backends report this until they carry [`Version`]s, at
+    /// which point they will report [`Versioned`](Self::Versioned) instead.
+    Unversioned,
 }
 
 /// Why a [`ChangeStream`] could not begin a change.

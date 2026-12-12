@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use objectstore_inventory_tracker::{BoxError, InventoryTracker, Producer};
 
 use crate::change_stream::{
-    ChangeStream, CostTrackerStreamConfig, SCOPE_ORGANIZATION, SCOPE_PROJECT, scope_id,
+    ChangeStream, CostTrackerStreamConfig, RecordOrder, SCOPE_ORGANIZATION, SCOPE_PROJECT, scope_id,
 };
 use objectstore_types::time::Timestamp;
 
@@ -73,7 +73,13 @@ where
     P: Producer + Clone + Send + Sync + 'static,
     P::Error: Into<BoxError> + Send + 'static,
 {
-    async fn commit_write(&self, id: &ObjectId, size: u64, expires_at: Option<Timestamp>) {
+    async fn commit_write(
+        &self,
+        id: &ObjectId,
+        _order: RecordOrder,
+        size: u64,
+        expires_at: Option<Timestamp>,
+    ) {
         let result = self.tracker.write(
             &id.as_storage_path().to_string(),
             id.usecase().as_str(),
@@ -86,7 +92,12 @@ where
         self.swallow("write", result);
     }
 
-    async fn commit_update(&self, id: &ObjectId, expires_at: Option<Timestamp>) {
+    async fn commit_update(
+        &self,
+        id: &ObjectId,
+        _order: RecordOrder,
+        expires_at: Option<Timestamp>,
+    ) {
         let result = self.tracker.update(
             &id.as_storage_path().to_string(),
             id.usecase().as_str(),
@@ -98,7 +109,7 @@ where
         self.swallow("update", result);
     }
 
-    async fn commit_delete(&self, id: &ObjectId) {
+    async fn commit_delete(&self, id: &ObjectId, _order: RecordOrder) {
         let result = self.tracker.delete(
             &id.as_storage_path().to_string(),
             id.usecase().as_str(),
@@ -140,7 +151,9 @@ mod tests {
         let (producer, stream) = stream(1.0);
         let id = object_id("attachments/org.17/project.42/objects/abc");
 
-        stream.commit_write(&id, 4096, None).await;
+        stream
+            .commit_write(&id, RecordOrder::WriteOnce, 4096, None)
+            .await;
 
         let record = &producer.records()[0];
         assert_eq!(record.shared_resource_id, "bigtable_objectstore");
@@ -156,7 +169,9 @@ mod tests {
         let (producer, stream) = stream(1.0);
         let id = object_id("attachments/org.17/project.42/objects/abc");
 
-        stream.commit_write(&id, 4096, None).await;
+        stream
+            .commit_write(&id, RecordOrder::WriteOnce, 4096, None)
+            .await;
 
         let record_id = &producer.records()[0].record_id;
         assert_ne!(record_id, &id.as_storage_path().to_string());
@@ -172,7 +187,9 @@ mod tests {
             "attachments/organization.17/objects/abc",
             "attachments/org.not-a-number/project.42/objects/abc",
         ] {
-            stream.commit_write(&object_id(path), 1, None).await;
+            stream
+                .commit_write(&object_id(path), RecordOrder::WriteOnce, 1, None)
+                .await;
         }
 
         let records = producer.records();
@@ -205,9 +222,13 @@ mod tests {
         let (producer, stream) = stream(1.0);
         let id = object_id("attachments/org.1/project.2/objects/abc");
 
-        stream.commit_write(&id, 10, None).await;
-        stream.commit_update(&id, Some(Timestamp::now())).await;
-        stream.commit_delete(&id).await;
+        stream
+            .commit_write(&id, RecordOrder::WriteOnce, 10, None)
+            .await;
+        stream
+            .commit_update(&id, RecordOrder::WriteOnce, Some(Timestamp::now()))
+            .await;
+        stream.commit_delete(&id, RecordOrder::WriteOnce).await;
 
         let records = producer.records();
         assert_eq!(records.len(), 3);
@@ -222,6 +243,7 @@ mod tests {
         stream
             .commit_write(
                 &object_id("attachments/org.1/project.2/objects/abc/0199aaaa"),
+                RecordOrder::WriteOnce,
                 1,
                 None,
             )
@@ -229,6 +251,7 @@ mod tests {
         stream
             .commit_write(
                 &object_id("attachments/org.1/project.2/objects/abc/0199bbbb"),
+                RecordOrder::WriteOnce,
                 1,
                 None,
             )
@@ -244,8 +267,10 @@ mod tests {
         let id = object_id("attachments/org.1/project.2/objects/abc");
 
         let expires = Timestamp::from_unix_micros(1_800_000_000_123_456).unwrap();
-        stream.commit_update(&id, Some(expires)).await;
-        stream.commit_delete(&id).await;
+        stream
+            .commit_update(&id, RecordOrder::WriteOnce, Some(expires))
+            .await;
+        stream.commit_delete(&id, RecordOrder::WriteOnce).await;
 
         let records = producer.records();
         assert_eq!(records[0].op_type, OpType::Update);
@@ -262,9 +287,13 @@ mod tests {
 
         for i in 0..100 {
             let id = object_id(&format!("attachments/org.1/project.2/objects/{i}"));
-            stream.commit_write(&id, 1, None).await;
-            stream.commit_update(&id, None).await;
-            stream.commit_delete(&id).await;
+            stream
+                .commit_write(&id, RecordOrder::WriteOnce, 1, None)
+                .await;
+            stream
+                .commit_update(&id, RecordOrder::WriteOnce, None)
+                .await;
+            stream.commit_delete(&id, RecordOrder::WriteOnce).await;
         }
 
         assert!(producer.records().is_empty());

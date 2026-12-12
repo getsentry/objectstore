@@ -159,6 +159,7 @@ mod tests {
         stream
             .commit_delete(
                 &crate::id::ObjectId::from_storage_path("attachments/objects/abc").unwrap(),
+                crate::change_stream::RecordOrder::WriteOnce,
             )
             .await;
 

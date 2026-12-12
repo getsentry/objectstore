@@ -24,7 +24,7 @@ use crate::backend::common::{
 };
 use crate::backend::extensions::{ReqwestResultExt, ResponseExt, SendTraced};
 use crate::change_stream::{
-    ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
+    ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, RecordOrder, flush_change_stream,
 };
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::gcp_auth::PrefetchingTokenProvider;
@@ -678,7 +678,12 @@ impl GcsBackend {
         match stored_size {
             Some(stored_size) => {
                 self.change_stream
-                    .commit_write(id, stored_size + metadata_size, expires_at)
+                    .commit_write(
+                        id,
+                        RecordOrder::WriteOnce,
+                        stored_size + metadata_size,
+                        expires_at,
+                    )
                     .await
             }
             None => {
@@ -808,7 +813,7 @@ impl Backend for GcsBackend {
     ) -> Result<PutResponse> {
         objectstore_log::debug!("Writing to GCS backend");
         self.change_stream
-            .begin_write(id, metadata.time_expires)
+            .begin_write(id, RecordOrder::WriteOnce, metadata.time_expires)
             .await?;
         let gcs_metadata = GcsObject::from_metadata(metadata);
 
@@ -1035,12 +1040,16 @@ impl Backend for GcsBackend {
             None
         };
 
-        self.change_stream.begin_update(id, Some(expire_at)).await?;
+        self.change_stream
+            .begin_update(id, RecordOrder::WriteOnce, Some(expire_at))
+            .await?;
         let outcome = self
             .update_custom_time(object_url, expire_at, object.generations(), metadata)
             .await?;
         if matches!(outcome, SetExpiryResponse::Satisfied(_)) {
-            self.change_stream.commit_update(id, Some(expire_at)).await;
+            self.change_stream
+                .commit_update(id, RecordOrder::WriteOnce, Some(expire_at))
+                .await;
         }
 
         Ok(outcome)
@@ -1080,7 +1089,9 @@ impl Backend for GcsBackend {
             .await?;
 
         if deleted {
-            self.change_stream.commit_delete(id).await;
+            self.change_stream
+                .commit_delete(id, RecordOrder::WriteOnce)
+                .await;
         }
 
         Ok(())
@@ -1095,7 +1106,7 @@ impl Backend for GcsBackend {
     ) -> Result<Option<BackendToken>> {
         objectstore_log::debug!("Creating resumable upload session on GCS backend");
         self.change_stream
-            .begin_write(id, metadata.time_expires)
+            .begin_write(id, RecordOrder::WriteOnce, metadata.time_expires)
             .await?;
         let url = self.upload_url(id, "resumable")?;
         let metadata_json = serde_json::to_vec(&GcsObject::from_metadata(metadata)).context(
