@@ -63,7 +63,12 @@ use bytes::Bytes;
 use objectstore_types::metadata::Metadata;
 use objectstore_types::time::Timestamp;
 
-use crate::id::ObjectId;
+use crate::change_stream::ChangeStreamError;
+use crate::id::{ObjectId, StoragePath};
+
+pub mod in_memory;
+
+pub use in_memory::InMemoryRegistry;
 
 /// Unix timestamp of the [`TimeBasedId`] epoch, 2026-01-01T00:00:00Z, in milliseconds.
 const EPOCH_UNIX_MILLIS: u64 = 1_767_225_600_000;
@@ -77,7 +82,7 @@ const RANDOM_MASK: u64 = (1 << RANDOM_BITS) - 1;
 const TIMESTAMP_MAX: u64 = (1 << TIMESTAMP_BITS) - 1;
 
 /// Holds the core pair of values used for conditional writes under the CAS protocol.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
     /// Indicates the state of object data for a registry entry. Not affected by metadata
     /// changes or expiry updates.
@@ -155,7 +160,7 @@ pub enum ObservedVersion {
 }
 
 /// The operation that consumed a resumeable upload session token.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConsumedBy {
     /// The resumeable upload was finalized.
     Finalize,
@@ -378,6 +383,20 @@ impl RegistryError {
     }
 }
 
+impl From<ChangeStreamError> for RegistryError {
+    /// Maps a failed `begin_*` record, which is sent before the registry is touched.
+    ///
+    /// The source is wrapped in a service [`Error`](crate::error::Error) so its
+    /// [`ErrorKind`](crate::error::ErrorKind), such as a timeout, survives the conversion.
+    fn from(source: ChangeStreamError) -> Self {
+        let kind = match source {
+            ChangeStreamError::Failure(_) => RegistryErrorKind::Failure,
+            _ => RegistryErrorKind::Unavailable,
+        };
+        Self::new(kind, crate::error::Error::from(source))
+    }
+}
+
 /// Result type for [`ObjectRegistry`] operations.
 pub type RegistryResult<T> = Result<T, RegistryError>;
 
@@ -385,7 +404,7 @@ pub type RegistryResult<T> = Result<T, RegistryError>;
 ///
 /// Entries are namespaced so that the key for an upload session doesn't collide with the
 /// key for the object that session is building.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RegistryKey {
     /// Identifies a registry entry for an object stored in Objectstore.
     Object(ObjectId),
@@ -399,6 +418,17 @@ impl RegistryKey {
         match self {
             Self::Object(id) => id,
             Self::UploadSession(id) => id,
+        }
+    }
+
+    /// Returns the storage path of this entry, in the namespace matching its kind.
+    ///
+    /// Objects map to [`ObjectId::as_storage_path`] and upload sessions to the internal
+    /// uploads namespace, so the two never collide even when they wrap the same ID.
+    pub fn as_storage_path(&self) -> StoragePath<'_> {
+        match self {
+            Self::Object(id) => id.as_storage_path(),
+            Self::UploadSession(id) => id.as_upload_path(),
         }
     }
 }
@@ -549,6 +579,12 @@ pub trait ObjectRegistry: Send + Sync {
         key: &RegistryKey,
         write: &WriteEntry,
     ) -> RegistryResult<OperationResult>;
+
+    /// Waits for background work, such as change stream records, to finish during
+    /// shutdown.
+    ///
+    /// Defaults to doing nothing.
+    async fn join(&self) {}
 }
 
 /// A 64-bit, Snowflake-like identifier ordered by creation time.
