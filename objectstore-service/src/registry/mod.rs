@@ -127,14 +127,8 @@ impl Version {
 
     /// Creates the [`Version`] to stamp on an entry when patching it, for use in an
     /// [`Update`] passed to [`ObjectRegistry::compare_and_update`].
-    ///
-    /// Returns `None` if the entry is missing since updates never create entries.
-    pub fn for_update<P>(observed: &RegistryRead<P>) -> Option<Self> {
-        let RegistryRead::Exists(entry) = observed else {
-            return None;
-        };
-
-        Some(match &entry.version {
+    pub fn for_update<P>(observed: &Entry<ObservedVersion, P>) -> Self {
+        match &observed.version {
             // We never want to write `metageneration` without `generation`. Since the
             // entry had no `generation` before, we write a sentinel value of 0.
             ObservedVersion::Legacy => Self {
@@ -146,7 +140,7 @@ impl Version {
                 generation: version.generation,
                 metageneration: TimeBasedId::after(&version.metageneration),
             },
-        })
+        }
     }
 }
 
@@ -172,7 +166,7 @@ pub enum ConsumedBy {
 ///
 /// Generic around `P` to allow different operations to deal with inlined object payloads
 /// in an appropriate way.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum EntryPayload<P> {
     /// The entry contains an object's metadata and inlined payload.
     ///
@@ -203,7 +197,7 @@ pub type ExpirationTime = Timestamp;
 /// Generic around `V` so reads can report an [`ObservedVersion`] while writes carry a
 /// concrete [`Version`], and around `P` like [`EntryPayload`]. See [`MetaEntry`],
 /// [`ObjectEntry`], and [`WriteEntry`] for the combinations in use.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Entry<V, P> {
     /// The time at which the entry is set to expire. `None` for manual expiration.
     pub expiry: Option<ExpirationTime>,
@@ -262,7 +256,8 @@ pub type ObjectRead = RegistryRead<Bytes>;
 /// A patch operation to be applied on a registry entry as part of an [`Update`].
 #[derive(Debug)]
 pub enum Patch {
-    /// Sets the entry's expiry to the given time.
+    /// Sets the entry's expiry to the given time. For [`EntryPayload::Inline`] entries,
+    /// this also sets the object's `Metadata::time_expires`.
     ///
     /// The caller resolves and validates the new expiration time before building the
     /// patch; the registry stores it as-is.
@@ -516,16 +511,15 @@ pub trait ObjectRegistry: Send + Sync {
     /// Note that the entry's expiry is not checked. If the caller wants to avoid updating
     /// expired entries, it should enforce that check before calling `compare_and_update`.
     ///
-    /// Because some backends don't support partial-row updates, `observed` must be a
-    /// [`ObjectRead`] that contains inlined payload data. Otherwise, such backends
-    /// would need an additional round-trip to get inlined payload data so they can write
-    /// a complete, patched row into the registry, and it's ambiguous what should happen
-    /// if the internal read disagrees with `observed`. Note that `observed` must not be
-    /// a ranged read.
+    /// Because some backends don't support partial-row updates, `observed` is an
+    /// [`ObjectEntry`] that includes inlined payload data. Otherwise, such backends would
+    /// need an additional round-trip to get inlined payload data so they can write a
+    /// complete, patched row into the registry, and it's ambiguous what should happen if
+    /// the internal read disagrees with `observed`.
     async fn compare_and_update(
         &self,
         key: &RegistryKey,
-        observed: &ObjectRead,
+        observed: &ObjectEntry,
         update: &Update,
     ) -> RegistryResult<OperationResult>;
 
@@ -559,15 +553,16 @@ pub trait ObjectRegistry: Send + Sync {
     ///
     /// A `blind_compare_and_write` operation is applied if:
     /// - the stored entry doesn't exist
-    /// - OR the stored entry exists, isn't a redirect, and has a stored `generation`
-    ///   strictly less than `write.version.generation` (or is missing)
-    /// - OR the stored entry exists, isn't a redirect, and has a stored `metageneration`
-    ///   that is equal to `write.version.metageneration` (this makes operations
-    ///   idempotent)
+    /// - OR the stored `metageneration` is equal to `write.version.metageneration` (this
+    ///   makes operations idempotent)
+    /// - OR the stored entry isn't a redirect and has a stored `generation` strictly less
+    ///   than `write.version.generation` (or is missing)
     ///
-    /// A `blind_compare_and_write` operation MUST be rejected if the currently-stored
-    /// entry contains [`EntryPayload::Redirect`]. Overwriting a redirect without reading
-    /// it leaves the redirect target orphaned.
+    /// Apart from that retry case, a `blind_compare_and_write` operation MUST be rejected
+    /// if the currently-stored entry contains [`EntryPayload::Redirect`]. Overwriting a
+    /// redirect without reading it leaves the redirect target orphaned. A matching
+    /// `metageneration` means the stored redirect was written by this very operation, so
+    /// re-applying it orphans nothing.
     ///
     /// `blind_compare_and_write()` relies on the `generation` and `metageneration` fields
     /// using [`TimeBasedId`]. Assuming races or close-together mutations on the same key
@@ -585,6 +580,23 @@ pub trait ObjectRegistry: Send + Sync {
     ///
     /// Defaults to doing nothing.
     async fn join(&self) {}
+}
+
+/// Test-only operations on an [`ObjectRegistry`], such as storing entries written before
+/// the CAS protocol existed.
+///
+/// Available with `cfg(test)` or the `test-utils` feature so production code can't use
+/// them. Compliance tests require it to exercise [`ObservedVersion::Legacy`] handling.
+#[cfg(any(test, feature = "test-utils"))]
+#[async_trait::async_trait]
+pub trait TestRegistry: ObjectRegistry {
+    /// Stores an entry without CAS fields under `key`, bypassing the CAS protocol.
+    async fn insert_legacy(
+        &self,
+        key: &RegistryKey,
+        expiry: Option<ExpirationTime>,
+        payload: EntryPayload<Bytes>,
+    );
 }
 
 /// A 64-bit, Snowflake-like identifier ordered by creation time.

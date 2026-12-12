@@ -3253,6 +3253,7 @@ dependencies = [
  "objectstore-inventory-tracker",
  "objectstore-log",
  "objectstore-metrics",
+ "objectstore-service",
  "objectstore-types",
  "papaya",
  "percent-encoding",

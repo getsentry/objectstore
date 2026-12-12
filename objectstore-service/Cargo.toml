@@ -47,10 +47,15 @@ uuid = { workspace = true, features = ["v7"] }
 # cross-build image would otherwise not need, and sandbox deployments have no topic or
 # consumer for the records anyway.
 storage-cogs = ["dep:objectstore-inventory-tracker"]
+# Exposes test-only APIs, such as `registry::TestRegistry`, to integration tests. Enabled for
+# this crate's own tests through the dev-dependency on itself below; never enable it in
+# production builds.
+test-utils = []
 
 [dev-dependencies]
 flate2 = { workspace = true }
 futures = { workspace = true }
 objectstore-inventory-tracker = { workspace = true, features = ["test-utils"] }
+objectstore-service = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["test-util"] }
 zstd = { workspace = true }

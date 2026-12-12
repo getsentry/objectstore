@@ -8,9 +8,9 @@ use objectstore_types::metadata::Metadata;
 
 use crate::change_stream::{ChangeStream, NoopStream, RecordOrder, flush_change_stream};
 use crate::registry::{
-    Entry, EntryPayload, MetaRead, ObjectRead, ObjectRegistry, ObservedVersion, OperationResult,
-    Patch, RegistryError, RegistryErrorKind, RegistryKey, RegistryRead, RegistryResult,
-    TimeBasedId, Update, WriteEntry,
+    Entry, EntryPayload, MetaRead, ObjectEntry, ObjectRead, ObjectRegistry, ObservedVersion,
+    OperationResult, Patch, RegistryKey, RegistryRead, RegistryResult, TimeBasedId, Update,
+    WriteEntry,
 };
 
 type StoredEntry = Entry<ObservedVersion, Bytes>;
@@ -65,13 +65,6 @@ impl InMemoryRegistry {
         self
     }
 
-    /// Stores `entry` under `key` directly, bypassing the CAS protocol and change stream.
-    ///
-    /// Lets tests set up states the protocol can't produce, such as legacy entries.
-    pub fn insert(&self, key: RegistryKey, entry: Entry<ObservedVersion, Bytes>) {
-        self.entries.lock().unwrap().insert(key, entry);
-    }
-
     /// Read an entry from the store. The `inline` argument allows [`Self::get_entry`] and
     /// [`Self::get_entry_with_payload`] to omit or include inlined payload data.
     fn read<P>(&self, key: &RegistryKey, inline: impl FnOnce(&Bytes) -> P) -> RegistryRead<P> {
@@ -120,6 +113,24 @@ impl InMemoryRegistry {
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
+#[async_trait::async_trait]
+impl crate::registry::TestRegistry for InMemoryRegistry {
+    async fn insert_legacy(
+        &self,
+        key: &RegistryKey,
+        expiry: Option<crate::registry::ExpirationTime>,
+        payload: EntryPayload<Bytes>,
+    ) {
+        let entry = Entry {
+            expiry,
+            version: ObservedVersion::Legacy,
+            payload,
+        };
+        self.entries.lock().unwrap().insert(key.clone(), entry);
+    }
+}
+
 #[async_trait::async_trait]
 impl ObjectRegistry for InMemoryRegistry {
     async fn get_entry(&self, key: &RegistryKey) -> RegistryResult<MetaRead> {
@@ -164,14 +175,9 @@ impl ObjectRegistry for InMemoryRegistry {
     async fn compare_and_update(
         &self,
         key: &RegistryKey,
-        observed: &ObjectRead,
+        observed: &ObjectEntry,
         update: &Update,
     ) -> RegistryResult<OperationResult> {
-        let RegistryRead::Exists(observed) = observed else {
-            return Err(invalid_request(
-                "compare_and_update requires an existing entry",
-            ));
-        };
         let observed_metageneration = match &observed.version {
             ObservedVersion::Legacy => TimeBasedId::ZERO,
             ObservedVersion::V(version) => version.metageneration,
@@ -229,7 +235,8 @@ impl ObjectRegistry for InMemoryRegistry {
             };
             match &stored.version {
                 // Apply the write if the stored metageneration matches ours (we are a
-                // retry).
+                // retry). This takes precedence over the redirect check below: a matching
+                // redirect is one this write already stored.
                 ObservedVersion::V(version)
                     if version.metageneration == write.version.metageneration =>
                 {
@@ -296,10 +303,6 @@ fn map_payload<P, Q>(payload: &EntryPayload<P>, inline: impl FnOnce(&P) -> Q) ->
     }
 }
 
-fn invalid_request(message: &'static str) -> RegistryError {
-    RegistryError::new(RegistryErrorKind::Failure, message)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -311,10 +314,17 @@ mod tests {
     use super::*;
     use crate::change_stream::testing::{Record, RecordingStream};
     use crate::id::{ObjectContext, ObjectId};
-    use crate::registry::Version;
+    use crate::registry::{RegistryErrorKind, Version};
 
     fn now() -> Timestamp {
         Timestamp::from_unix_secs(1_700_000_000).unwrap()
+    }
+
+    async fn read_entry(registry: &InMemoryRegistry, key: &RegistryKey) -> ObjectEntry {
+        match registry.get_entry_with_payload(key).await.unwrap() {
+            RegistryRead::Exists(entry) => entry,
+            RegistryRead::NotFound => panic!("expected an entry for {key:?}"),
+        }
     }
 
     fn make_key() -> RegistryKey {
@@ -445,7 +455,7 @@ mod tests {
         );
 
         let key = insert_legacy(&registry);
-        let observed = registry.get_entry_with_payload(&key).await.unwrap();
+        let observed = read_entry(&registry, &key).await;
         let update = Update {
             version: version(10, 11),
             patch: Patch::SetExpiry(now() + Duration::from_secs(60)),
@@ -464,7 +474,7 @@ mod tests {
                 .await,
         );
 
-        let observed = registry.get_entry_with_payload(&key).await.unwrap();
+        let observed = read_entry(&registry, &key).await;
         let expiry = now() + Duration::from_secs(60);
         let update = Update {
             version: version(10, 12),
@@ -478,15 +488,6 @@ mod tests {
             patch: Patch::SetExpiry(expiry),
         };
         assert_rejected(registry.compare_and_update(&key, &observed, &stale).await);
-
-        // Updates never create entries.
-        let result = registry
-            .compare_and_update(&key, &RegistryRead::NotFound, &update)
-            .await;
-        assert!(
-            matches!(&result, Err(e) if e.kind() == RegistryErrorKind::Failure),
-            "{result:?}"
-        );
     }
 
     #[tokio::test]
@@ -575,7 +576,7 @@ mod tests {
             ]
         );
 
-        let observed = registry.get_entry_with_payload(&key).await.unwrap();
+        let observed = read_entry(&registry, &key).await;
         let expiry = now() + Duration::from_secs(60);
         let update = Update {
             version: version(10, 12),
