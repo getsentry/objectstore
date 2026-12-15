@@ -25,8 +25,8 @@ use crate::encryption::Cipher;
 use crate::error::{ErrorKind, Result, ResultExt as _};
 use crate::id::{ObjectContext, ObjectId};
 use crate::resumable::Session;
+use crate::storage::backend::{Backend, ExpiryUpdate, SetExpiryResponse};
 use crate::storage::common::counting::CountingBackend;
-use crate::storage::common::{Backend, ExpiryUpdate, SetExpiryResponse};
 use crate::stream::{ClientStream, PayloadStream};
 use crate::streaming::StreamExecutor;
 
@@ -481,10 +481,11 @@ mod tests {
     use super::*;
     use crate::change_stream::ChangeStreamFactory;
     use crate::resumable::BackendToken;
+    use crate::storage::backend::{ExpiryTarget, PutResponse};
     use crate::storage::bigtable::{BigTableBackend, BigTableConfig};
     use crate::storage::common::changelog::NoopChangeLog;
-    use crate::storage::common::{ExpiryTarget, HighVolumeBackend, PutResponse, TieredWrite};
     use crate::storage::gcs::{GcsBackend, GcsConfig};
+    use crate::storage::high_volume::{HighVolumeBackend, TieredWrite};
     use crate::storage::in_memory::InMemoryBackend;
     use crate::storage::testing::{Hooks, TestBackend};
     use crate::storage::tiered::TieredStorage;

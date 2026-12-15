@@ -63,7 +63,7 @@ does not bring down the service.
 # Two-Tier Backend System
 
 [`TieredStorage`](storage::tiered::TieredStorage) is the
-[`Backend`](storage::common::Backend) implementation that provides the two-tier
+[`Backend`](storage::backend::Backend) implementation that provides the two-tier
 system. It is the typical backend passed to [`StorageService::new`], though any
 `Backend` implementation can be used. The two-tier split exists because no
 single storage system optimally handles both small, frequently-accessed objects
@@ -94,7 +94,7 @@ backend: they either find the object directly (small) or follow the tombstone's
 target to long-term storage (large), without probing both backends.
 
 How tombstones are physically stored is determined by the
-[`HighVolumeBackend`](crate::storage::common::HighVolumeBackend)
+[`HighVolumeBackend`](crate::storage::high_volume::HighVolumeBackend)
 implementation. Refer to the backend's own documentation for storage format
 details.
 
@@ -103,12 +103,12 @@ details.
 Because a single logical object may span both backends (tombstone in HV, payload
 in LT), mutations must keep them in sync without distributed locks. The
 high-volume backend must implement
-[`HighVolumeBackend`](storage::common::HighVolumeBackend), which provides
+[`HighVolumeBackend`](storage::high_volume::HighVolumeBackend), which provides
 compare-and-swap operations that `TieredStorage` uses to atomically commit
 cross-tier state changes — rolling back on conflict so that concurrent writers
 never corrupt each other's data. After the commit point, cleanup of the
 now-unreferenced LT blob is performed in the background so the caller is not
-blocked by cross-backend I/O. [`Backend::join`](storage::common::Backend::join)
+blocked by cross-backend I/O. [`Backend::join`](storage::backend::Backend::join)
 waits for outstanding cleanup during graceful shutdown.
 
 See the [`storage::tiered`] module documentation for the per-operation
@@ -313,15 +313,15 @@ continues where it stopped instead of starting over. That is worth the extra rou
 trips for objects large enough that re-sending the whole payload is expensive.
 
 [`StorageService`] exposes four operations, each a method on
-[`Backend`](storage::common::Backend), which run in this sequence:
+[`Backend`](storage::backend::Backend), which run in this sequence:
 
-1. [`create_upload_session`](storage::common::Backend::create_upload_session)
+1. [`create_upload_session`](storage::backend::Backend::create_upload_session)
    declares the total size and metadata, and returns a session token when the backend accepts the
    upload.
-2. [`put_chunk`](storage::common::Backend::put_chunk) writes bytes at an offset and
+2. [`put_chunk`](storage::backend::Backend::put_chunk) writes bytes at an offset and
    reports the offset now persisted.
 3. After a failure while the session is still open,
-   [`upload_offset`](storage::common::Backend::upload_offset) reports where the backend stands,
+   [`upload_offset`](storage::backend::Backend::upload_offset) reports where the backend stands,
    so the caller resumes from there.
 4. The chunk carrying the last byte completes the upload. There is no separate completion call —
    the backend recognizes that chunk from the declared total size and makes the object available

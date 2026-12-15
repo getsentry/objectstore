@@ -20,9 +20,9 @@ use yansi::Paint;
 
 use objectstore_service::change_stream::ChangeStreamFactory;
 use objectstore_service::id::{ObjectContext, ObjectId};
+use objectstore_service::storage::backend::Backend;
 use objectstore_service::storage::bigtable::BigTableBackend;
 use objectstore_service::storage::bigtable::BigTableConfig;
-use objectstore_service::storage::common::Backend;
 use objectstore_service::stream;
 use objectstore_types::metadata::{ExpirationPolicy, Metadata};
 use objectstore_types::scope::{Scope, Scopes};

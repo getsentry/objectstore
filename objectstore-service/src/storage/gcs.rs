@@ -25,11 +25,11 @@ use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::gcp_auth::PrefetchingTokenProvider;
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session, UploadProgress};
-use crate::storage::common::http::{ReqwestResultExt, ResponseExt, SendTraced};
-use crate::storage::common::{
-    self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
-    SetExpiryResponse,
+use crate::storage::backend::{
+    Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
+    SetExpiryResponse, extended_expiration_policy,
 };
+use crate::storage::common::http::{self, ReqwestResultExt, ResponseExt, SendTraced};
 use crate::stream::ClientStream;
 
 /// Configuration for [`GcsBackend`].
@@ -89,7 +89,7 @@ pub struct GcsConfig {
     /// # Environment Variables
     ///
     /// - `OS__STORAGE__TCP_USER_TIMEOUT=30s`
-    #[serde(default = "common::default_tcp_user_timeout", with = "humantime_serde")]
+    #[serde(default = "http::default_tcp_user_timeout", with = "humantime_serde")]
     pub tcp_user_timeout: Duration,
 
     /// Reports what this backend stores, for per-usecase cost attribution.
@@ -466,7 +466,7 @@ impl GcsBackend {
         let endpoint_str = endpoint.as_deref().unwrap_or(DEFAULT_ENDPOINT);
 
         Ok(Self {
-            client: common::reqwest_client(tcp_user_timeout),
+            client: http::reqwest_client(tcp_user_timeout),
             endpoint: endpoint_str
                 .parse()
                 .map_err(|e| anyhow::Error::new(e).context("invalid GCS endpoint URL"))?,
@@ -1020,7 +1020,7 @@ impl Backend for GcsBackend {
             .transpose()
             .context(ErrorKind::CorruptData, "decoding GCS expiration policy")?
             .unwrap_or_default();
-        let updated_policy = common::extended_expiration_policy(
+        let updated_policy = extended_expiration_policy(
             policy,
             time_created,
             current_expiry.into_inner(),
@@ -1327,7 +1327,7 @@ mod tests {
 
     use super::*;
     use crate::id::ObjectContext;
-    use crate::storage::common::ExpiryTarget;
+    use crate::storage::backend::ExpiryTarget;
     use crate::stream;
     #[cfg(feature = "storage-cogs")]
     use crate::stream::ClientError;

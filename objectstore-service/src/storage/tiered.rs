@@ -127,13 +127,15 @@ use crate::concurrency::{Limiter, Permit, Priority, PriorityLimiter};
 use crate::error::{ErrorKind, Result, ResultExt as _};
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session};
+use crate::storage::backend::{
+    Backend, DeleteResponse, ExpiryTarget, ExpiryUpdate, GetResponse, MetadataResponse,
+    PutResponse, SetExpiryResponse,
+};
 use crate::storage::common::changelog::{
     Change, ChangeGuard, ChangeLog, ChangeManager, ChangePhase,
 };
-use crate::storage::common::{
-    Backend, DeleteResponse, ExpiryTarget, ExpiryUpdate, GetResponse, HighVolumeBackend,
-    MetadataResponse, PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate,
-    TieredWrite, Tombstone,
+use crate::storage::high_volume::{
+    HighVolumeBackend, TieredGet, TieredMetadata, TieredUpdate, TieredWrite, Tombstone,
 };
 use crate::storage::{HighVolumeStorageConfig, StorageConfig};
 use crate::stream::{ClientStream, SizedPeek, counting_stream};

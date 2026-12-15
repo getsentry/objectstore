@@ -97,8 +97,9 @@ use crate::change_stream::{
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session};
-use crate::storage::common::{
-    self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, PutResponse, SetExpiryResponse,
+use crate::storage::backend::{
+    Backend, DeleteResponse, ExpiryUpdate, GetResponse, PutResponse, SetExpiryResponse,
+    extended_expiration_policy,
 };
 use crate::stream::{self, ClientStream};
 
@@ -419,7 +420,7 @@ impl Backend for LocalFsBackend {
         if current_expiry >= expire_at {
             return Ok(SetExpiryResponse::Satisfied(expire_at)); // already satisfied
         }
-        metadata.expiration_policy = common::extended_expiration_policy(
+        metadata.expiration_policy = extended_expiration_policy(
             metadata.expiration_policy,
             metadata.time_created,
             current_expiry,
@@ -1026,7 +1027,7 @@ mod tests {
 
     use super::*;
     use crate::id::ObjectContext;
-    use crate::storage::common::ExpiryTarget;
+    use crate::storage::backend::ExpiryTarget;
     use crate::stream;
 
     async fn upload_token(backend: &LocalFsBackend, id: &ObjectId, length: u64) -> Session {

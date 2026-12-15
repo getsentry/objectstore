@@ -10,7 +10,7 @@
 //! ```rust
 //! use crate::storage::testing::{Hooks, TestBackend};
 //! use crate::storage::in_memory::InMemoryBackend;
-//! use crate::storage::common::DeleteResponse;
+//! use crate::storage::backend::DeleteResponse;
 //! use crate::error::Result;
 //! use crate::id::ObjectId;
 //! use objectstore_types::time::Timestamp;
@@ -46,13 +46,16 @@ use objectstore_types::time::Timestamp;
 use objectstore_types::range::ByteRange;
 use objectstore_types::resumable::UploadProgress;
 
+use crate::storage::backend::{
+    Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
+    SetExpiryResponse,
+};
+
 use crate::error::Result;
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session};
-use crate::storage::common::{
-    Backend, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, MetadataResponse,
-    PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate, TieredWrite,
-    Tombstone,
+use crate::storage::high_volume::{
+    HighVolumeBackend, TieredGet, TieredMetadata, TieredUpdate, TieredWrite, Tombstone,
 };
 use crate::storage::in_memory::InMemoryBackend;
 use crate::stream::ClientStream;

@@ -13,17 +13,17 @@ use objectstore_types::time::Timestamp;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Body, IntoUrl, Method, RequestBuilder, Response, StatusCode};
 
-use super::common::http::{ResponseExt, SendTraced};
+use super::common::http::{self, ResponseExt, SendTraced};
 use crate::change_stream::{
     ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
 };
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::id::ObjectId;
-use crate::storage::common::http::ReqwestResultExt;
-use crate::storage::common::{
-    self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
-    SetExpiryResponse,
+use crate::storage::backend::{
+    Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
+    SetExpiryResponse, extended_expiration_policy,
 };
+use crate::storage::common::http::ReqwestResultExt;
 use crate::stream::{ClientStream, counting_stream};
 
 /// Configuration for [`S3CompatibleBackend`].
@@ -75,7 +75,7 @@ pub struct S3CompatibleConfig {
     /// # Environment Variables
     ///
     /// - `OS__STORAGE__TCP_USER_TIMEOUT=30s`
-    #[serde(default = "common::default_tcp_user_timeout", with = "humantime_serde")]
+    #[serde(default = "http::default_tcp_user_timeout", with = "humantime_serde")]
     pub tcp_user_timeout: Duration,
 
     /// Reports what this backend stores, for per-usecase cost attribution.
@@ -169,7 +169,7 @@ impl<T> S3CompatibleBackend<T> {
             cogs,
         } = config;
         Self {
-            client: common::reqwest_client(tcp_user_timeout),
+            client: http::reqwest_client(tcp_user_timeout),
             endpoint,
             bucket,
             token_provider,
@@ -490,7 +490,7 @@ impl<T: TokenProvider> Backend for S3CompatibleBackend<T> {
             Error::new(ErrorKind::BackendFailure, "S3 HEAD response missing ETag")
         })?;
 
-        metadata.expiration_policy = common::extended_expiration_policy(
+        metadata.expiration_policy = extended_expiration_policy(
             metadata.expiration_policy,
             metadata.time_created,
             current_expiry,
@@ -562,7 +562,7 @@ mod tests {
 
     use super::*;
     use crate::id::ObjectContext;
-    use crate::storage::common::Backend;
+    use crate::storage::backend::Backend;
     use crate::stream;
 
     // NB: To run these tests, you need to have SeaweedFS running. This is done
@@ -663,7 +663,7 @@ mod tests {
                 backend
                     .set_expiry(
                         &make_id(),
-                        common::ExpiryTarget::At(deadline).into(),
+                        crate::storage::backend::ExpiryTarget::At(deadline).into(),
                         created
                     )
                     .await

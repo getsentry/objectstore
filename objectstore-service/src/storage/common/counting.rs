@@ -25,7 +25,7 @@ use objectstore_types::usecase::Usecase;
 use crate::error::Result;
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session};
-use crate::storage::common::{
+use crate::storage::backend::{
     Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
     SetExpiryResponse,
 };

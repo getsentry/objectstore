@@ -54,10 +54,12 @@ use crate::change_stream::{
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::gcp_auth::PrefetchingTokenProvider;
 use crate::id::ObjectId;
-use crate::storage::common::{
-    self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, MetadataResponse,
-    PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate, TieredWrite,
-    Tombstone,
+use crate::storage::backend::{
+    Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
+    SetExpiryResponse, extended_expiration_policy,
+};
+use crate::storage::high_volume::{
+    HighVolumeBackend, TieredGet, TieredMetadata, TieredUpdate, TieredWrite, Tombstone,
 };
 use crate::stream::{ChunkedBytes, ClientStream};
 
@@ -1342,7 +1344,7 @@ impl HighVolumeBackend for BigTableBackend {
                 // to either and then returns false.
                 let predicate = inline_expiry_predicate(expiry_micros, access_time)?;
                 let mut metadata = metadata;
-                metadata.expiration_policy = common::extended_expiration_policy(
+                metadata.expiration_policy = extended_expiration_policy(
                     metadata.expiration_policy,
                     metadata.time_created,
                     old_expiry,
@@ -1633,7 +1635,7 @@ mod tests {
 
     use super::*;
     use crate::id::ObjectContext;
-    use crate::storage::common::ExpiryTarget;
+    use crate::storage::backend::ExpiryTarget;
     use crate::stream;
 
     // NB: Most of these tests require a BigTable emulator running. This is done

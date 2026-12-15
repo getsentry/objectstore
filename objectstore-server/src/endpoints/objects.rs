@@ -37,7 +37,7 @@ use axum::{Json, Router};
 use http::{HeaderValue, header};
 use objectstore_service::error::ErrorKind;
 use objectstore_service::id::{ObjectContext, ObjectId};
-use objectstore_service::storage::common::{ExpiryTarget, ExpiryUpdate, SetExpiryResponse};
+use objectstore_service::storage::backend::{ExpiryTarget, ExpiryUpdate, SetExpiryResponse};
 use objectstore_types::metadata::{ExpiryAnchor, ExpiryExtension, Metadata, MetadataUpdate};
 use objectstore_types::range::ContentRange;
 use serde::Serialize;
@@ -373,7 +373,7 @@ mod tests {
     use objectstore_service::concurrency::ConcurrencyLimiter;
     use objectstore_service::encryption::Cipher;
     use objectstore_service::id::ObjectContext;
-    use objectstore_service::storage::common::Backend;
+    use objectstore_service::storage::backend::Backend;
     use objectstore_service::storage::in_memory::InMemoryBackend;
     use objectstore_service::stream;
     use objectstore_types::metadata::ExpirationPolicy;

@@ -29,9 +29,11 @@ use sentry::{Hub, SentryFutureExt};
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
+use crate::storage::backend::Backend;
+
 use crate::error::Result;
 use crate::id::ObjectId;
-use crate::storage::common::{Backend, HighVolumeBackend, TieredMetadata};
+use crate::storage::high_volume::{HighVolumeBackend, TieredMetadata};
 
 /// Initial delay for exponential backoff retries in background cleanup tasks.
 const INITIAL_BACKOFF: Duration = Duration::from_millis(100);

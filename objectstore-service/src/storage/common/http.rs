@@ -5,10 +5,14 @@
 //! version that reads the response body on 4xx/5xx errors and parses the
 //! structured error code and message from it (JSON for GCS JSON API, XML for GCS
 //! XML API and S3).
+//!
+//! Also provides [`reqwest_client`], which builds the HTTP client shared by
+//! HTTP-based backends.
 
 use std::borrow::Cow;
 use std::error::Error as StdError;
 use std::fmt;
+use std::time::Duration;
 
 use reqwest::{Response, StatusCode, header};
 use serde::Deserialize;
@@ -300,6 +304,42 @@ impl From<BackendResponseError> for Error {
         let context = source.context.clone();
         Self::with_context(kind, context, source)
     }
+}
+
+/// User agent string used for outgoing requests.
+///
+/// This intentionally has a "sentry" prefix so that it can easily be traced back to us.
+pub const USER_AGENT: &str = concat!("sentry-objectstore/", env!("CARGO_PKG_VERSION"));
+
+/// Creates a reqwest client with required defaults.
+///
+/// Automatic decompression is disabled because backends store pre-compressed
+/// payloads and manage `Content-Encoding` themselves.
+pub(crate) fn reqwest_client(tcp_user_timeout: Duration) -> reqwest::Client {
+    let builder = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .hickory_dns(true)
+        .http1_only()
+        .no_zstd()
+        .no_brotli()
+        .no_gzip()
+        .no_deflate();
+
+    #[cfg(target_os = "linux")]
+    let builder = builder.tcp_user_timeout(tcp_user_timeout);
+    #[cfg(not(target_os = "linux"))]
+    let _ = tcp_user_timeout;
+
+    builder
+        .build()
+        // INVARIANT: Building fails only if the TLS backend cannot be initialized, which
+        // is checked at startup when the rustls crypto provider is installed.
+        .expect("failed to build backend HTTP client")
+}
+
+/// Matches reqwest's default TCP user timeout on supported platforms.
+pub(crate) fn default_tcp_user_timeout() -> Duration {
+    Duration::from_secs(30)
 }
 
 #[cfg(test)]

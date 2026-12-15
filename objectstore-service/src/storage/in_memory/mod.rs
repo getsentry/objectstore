@@ -1,6 +1,6 @@
 //! In-memory backend for tests.
 //!
-//! This provides a [`Backend`](super::common::Backend) backed by a `HashMap`,
+//! This provides a [`Backend`](crate::storage::backend::Backend) backed by a `HashMap`,
 //! removing the need for filesystem tempdir management in unit tests. The
 //! backend is [`Clone`] so tests can hold a handle for direct inspection while
 //! the service owns a boxed copy.
@@ -20,9 +20,12 @@ use crate::change_stream::{ChangeStream, NoopStream, flush_change_stream};
 use crate::error::{ErrorKind, Result};
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session, UploadProgress};
-use crate::storage::common::{
-    self, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, PutResponse,
-    SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate, TieredWrite, Tombstone,
+use crate::storage::backend::{
+    DeleteResponse, ExpiryUpdate, GetResponse, PutResponse, SetExpiryResponse,
+    extended_expiration_policy,
+};
+use crate::storage::high_volume::{
+    HighVolumeBackend, TieredGet, TieredMetadata, TieredUpdate, TieredWrite, Tombstone,
 };
 use crate::stream::ClientStream;
 
@@ -67,7 +70,7 @@ struct ResumableUpload {
 type ResumableSession = Arc<tokio::sync::Mutex<Option<ResumableUpload>>>;
 type ResumableStore = HashMap<(ObjectId, BackendToken), ResumableSession>;
 
-/// In-memory [`Backend`](super::common::Backend) backed by a `HashMap`.
+/// In-memory [`Backend`](crate::storage::backend::Backend) backed by a `HashMap`.
 ///
 /// Removes the need for filesystem tempdir management in unit tests. The
 /// backend is [`Clone`] so tests can hold a handle for direct inspection while
@@ -176,7 +179,7 @@ impl InMemoryBackend {
 }
 
 #[async_trait::async_trait]
-impl super::common::Backend for InMemoryBackend {
+impl crate::storage::backend::Backend for InMemoryBackend {
     fn name(&self) -> &'static str {
         self.name
     }
@@ -668,7 +671,7 @@ fn extend_object_expiry(
     )?;
 
     if let ExpiryOutcome::Extended(expire_at) = outcome {
-        let updated_policy = common::extended_expiration_policy(
+        let updated_policy = extended_expiration_policy(
             metadata.expiration_policy,
             metadata.time_created,
             original_expires,
@@ -774,7 +777,7 @@ mod tests {
 
     use super::*;
     use crate::id::ObjectContext;
-    use crate::storage::common::{Backend, ExpiryTarget};
+    use crate::storage::backend::{Backend, ExpiryTarget};
     use crate::stream;
 
     fn make_id() -> ObjectId {

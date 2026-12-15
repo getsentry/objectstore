@@ -2,7 +2,7 @@ use objectstore_service::id::{ObjectContext, ObjectId};
 use objectstore_service::service::{
     CreateUploadSessionResponse, DeleteResponse, GetResponse, InsertResponse, MetadataResponse,
 };
-use objectstore_service::storage::common::{ExpiryUpdate, SetExpiryResponse};
+use objectstore_service::storage::backend::{ExpiryUpdate, SetExpiryResponse};
 
 use objectstore_service::{ClientStream, StorageService};
 use objectstore_types::auth::Permission;

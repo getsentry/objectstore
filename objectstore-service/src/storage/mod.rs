@@ -1,21 +1,32 @@
-//! Storage backend implementations.
+//! Storage backend traits and implementations.
 //!
-//! This module contains the [`Backend`](common::Backend) trait and its
+//! This module contains the [`Backend`](backend::Backend) trait and its
 //! implementations. Each backend adapts a specific storage system (BigTable,
 //! GCS, local filesystem, S3-compatible) to a uniform interface that
 //! [`StorageService`](crate::StorageService) consumes.
 //!
 //! Two-tier routing is encapsulated in [`TieredStorage`](tiered::TieredStorage)
 //! and can be configured via [`StorageConfig::Tiered`].
+//!
+//! # Layout
+//!
+//! - [`backend`], [`high_volume`], and [`registry`] define the storage traits
+//!   ([`Backend`](backend::Backend),
+//!   [`HighVolumeBackend`](high_volume::HighVolumeBackend), and
+//!   [`ObjectRegistry`](registry::ObjectRegistry)) and their supporting types.
+//! - [`common`] contains helpers shared by multiple backends.
+//! - Each remaining module is a storage engine.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::change_stream::ChangeStreamFactory;
 
+pub mod backend;
 pub mod bigtable;
 pub mod common;
 pub mod gcs;
+pub mod high_volume;
 pub mod in_memory;
 pub mod local_fs;
 pub mod registry;
@@ -57,14 +68,14 @@ pub enum StorageConfig {
     Tiered(tiered::TieredStorageConfig),
 }
 
-/// Constructs a type-erased [`Backend`](common::Backend) from the given [`StorageConfig`].
+/// Constructs a type-erased [`Backend`](backend::Backend) from the given [`StorageConfig`].
 ///
 /// Backends that configured a [`ChangeStream`](crate::change_stream::ChangeStream) get one
 /// from `streams`; the rest report nothing.
 pub async fn from_config(
     config: StorageConfig,
     streams: &ChangeStreamFactory,
-) -> Result<Box<dyn common::Backend>> {
+) -> Result<Box<dyn backend::Backend>> {
     Ok(match config {
         StorageConfig::Tiered(c) => {
             let hv = hv_from_config(c.high_volume, streams).await?;
@@ -86,7 +97,7 @@ pub async fn from_config(
 async fn from_leaf_config(
     config: StorageConfig,
     streams: &ChangeStreamFactory,
-) -> Result<Box<dyn common::Backend>> {
+) -> Result<Box<dyn backend::Backend>> {
     Ok(match config {
         StorageConfig::FileSystem(c) => Box::new(local_fs::LocalFsBackend::new(c, streams)),
         StorageConfig::S3Compatible(c) => Box::new(
@@ -100,7 +111,7 @@ async fn from_leaf_config(
 
 /// Configuration for the high-volume backend in a [`tiered::TieredStorageConfig`].
 ///
-/// Only backends that implement [`common::HighVolumeBackend`] are valid here.
+/// Only backends that implement [`high_volume::HighVolumeBackend`] are valid here.
 /// Currently this is limited to BigTable.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -111,11 +122,11 @@ pub enum HighVolumeStorageConfig {
     BigTable(bigtable::BigTableConfig),
 }
 
-/// Constructs a type-erased [`common::HighVolumeBackend`] from the given config.
+/// Constructs a type-erased [`high_volume::HighVolumeBackend`] from the given config.
 async fn hv_from_config(
     config: HighVolumeStorageConfig,
     streams: &ChangeStreamFactory,
-) -> Result<Box<dyn common::HighVolumeBackend>> {
+) -> Result<Box<dyn high_volume::HighVolumeBackend>> {
     Ok(match config {
         HighVolumeStorageConfig::BigTable(c) => {
             Box::new(bigtable::BigTableBackend::new(c, streams).await?)

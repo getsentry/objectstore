@@ -35,7 +35,7 @@ use crate::concurrency::ConcurrencyLimiter;
 use crate::error::{Error, Result};
 use crate::id::{ObjectContext, ObjectId, ObjectKey};
 use crate::service::GetResponse;
-use crate::storage::common::Backend;
+use crate::storage::backend::Backend;
 
 /// An insert operation: stores an object at the given key.
 #[derive(Debug)]
@@ -374,7 +374,7 @@ mod tests {
     use crate::encryption::Cipher;
     use crate::error::{Error, ErrorKind};
     use crate::service::StorageService;
-    use crate::storage::common::{ExpiryUpdate, PutResponse, SetExpiryResponse};
+    use crate::storage::backend::{ExpiryUpdate, PutResponse, SetExpiryResponse};
     use crate::storage::in_memory::InMemoryBackend;
     use crate::storage::testing::{Hooks, TestBackend};
     use crate::stream::{self, ClientStream};
