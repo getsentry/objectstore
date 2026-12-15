@@ -15,7 +15,9 @@
 //!   [`HighVolumeBackend`](high_volume::HighVolumeBackend), and
 //!   [`ObjectRegistry`](registry::ObjectRegistry)) and their supporting types.
 //! - [`common`] contains helpers shared by multiple backends.
-//! - Each remaining module is a storage engine.
+//! - Each remaining module is a storage engine. Engines that implement more than
+//!   one trait (such as [`bigtable`] and [`in_memory`]) are directories with one
+//!   submodule per trait implementation.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
