@@ -2071,6 +2071,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_object_range_unsatisfiable() -> Result<()> {
+        let backend = create_test_backend().await?;
+        let id = make_id();
+        let metadata = Metadata::default();
+        backend
+            .put_object(&id, &metadata, stream::single("hello"), Timestamp::now())
+            .await?;
+
+        let Err(error) = backend
+            .get_object(&id, Timestamp::now(), Some(ByteRange::From(5)))
+            .await
+        else {
+            panic!("expected RangeNotSatisfiable");
+        };
+        assert_eq!(error.kind(), ErrorKind::RangeNotSatisfiable { total: 5 });
+
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_delete_nonexistent() -> Result<()> {
         let backend = create_test_backend().await?;
 
