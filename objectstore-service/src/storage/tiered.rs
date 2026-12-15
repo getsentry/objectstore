@@ -123,17 +123,19 @@ use objectstore_types::time::Timestamp;
 use sentry::{Hub, SentryFutureExt};
 use serde::{Deserialize, Serialize};
 
-use crate::backend::changelog::{Change, ChangeGuard, ChangeLog, ChangeManager, ChangePhase};
-use crate::backend::common::{
-    Backend, DeleteResponse, ExpiryTarget, ExpiryUpdate, GetResponse, HighVolumeBackend,
-    MetadataResponse, PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate,
-    TieredWrite, Tombstone,
-};
-use crate::backend::{HighVolumeStorageConfig, StorageConfig};
 use crate::concurrency::{Limiter, Permit, Priority, PriorityLimiter};
 use crate::error::{ErrorKind, Result, ResultExt as _};
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session};
+use crate::storage::common::changelog::{
+    Change, ChangeGuard, ChangeLog, ChangeManager, ChangePhase,
+};
+use crate::storage::common::{
+    Backend, DeleteResponse, ExpiryTarget, ExpiryUpdate, GetResponse, HighVolumeBackend,
+    MetadataResponse, PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate,
+    TieredWrite, Tombstone,
+};
+use crate::storage::{HighVolumeStorageConfig, StorageConfig};
 use crate::stream::{ClientStream, SizedPeek, counting_stream};
 
 /// The threshold up until which we will go to the "high volume" backend.
@@ -1165,14 +1167,14 @@ mod tests {
     use objectstore_types::scope::{Scope, Scopes};
 
     use super::*;
-    use crate::backend::bigtable::{BigTableBackend, BigTableConfig};
-    use crate::backend::changelog::{InMemoryChangeLog, NoopChangeLog};
-    use crate::backend::gcs::{GcsBackend, GcsConfig};
-    use crate::backend::in_memory::InMemoryBackend;
-    use crate::backend::testing::{Hooks, TestBackend};
     use crate::change_stream::ChangeStreamFactory;
     use crate::error::Error;
     use crate::id::ObjectContext;
+    use crate::storage::bigtable::{BigTableBackend, BigTableConfig};
+    use crate::storage::common::changelog::{InMemoryChangeLog, NoopChangeLog};
+    use crate::storage::gcs::{GcsBackend, GcsConfig};
+    use crate::storage::in_memory::InMemoryBackend;
+    use crate::storage::testing::{Hooks, TestBackend};
     use crate::stream::{self, ClientStream};
 
     #[test]

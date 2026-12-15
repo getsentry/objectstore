@@ -18,11 +18,6 @@ use reqwest::header::HeaderMap;
 use reqwest::{Body, IntoUrl, Method, RequestBuilder, StatusCode, Url, header, multipart};
 use serde::{Deserialize, Serialize};
 
-use crate::backend::common::{
-    self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
-    SetExpiryResponse,
-};
-use crate::backend::extensions::{ReqwestResultExt, ResponseExt, SendTraced};
 use crate::change_stream::{
     ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
 };
@@ -30,6 +25,11 @@ use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::gcp_auth::PrefetchingTokenProvider;
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session, UploadProgress};
+use crate::storage::common::http::{ReqwestResultExt, ResponseExt, SendTraced};
+use crate::storage::common::{
+    self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
+    SetExpiryResponse,
+};
 use crate::stream::ClientStream;
 
 /// Configuration for [`GcsBackend`].
@@ -1326,8 +1326,8 @@ mod tests {
     use reqwest::header::{HeaderMap, HeaderValue};
 
     use super::*;
-    use crate::backend::common::ExpiryTarget;
     use crate::id::ObjectContext;
+    use crate::storage::common::ExpiryTarget;
     use crate::stream;
     #[cfg(feature = "storage-cogs")]
     use crate::stream::ClientError;

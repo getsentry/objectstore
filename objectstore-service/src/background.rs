@@ -14,10 +14,10 @@ use std::time::Duration;
 use objectstore_types::time::Timestamp;
 use tokio::sync::{Notify, mpsc};
 
-use crate::backend::common::{Backend, ExpiryTarget, SetExpiryResponse};
 use crate::concurrency::ConcurrencyLimiter;
 use crate::error::ErrorKind;
 use crate::id::ObjectId;
+use crate::storage::common::{Backend, ExpiryTarget, SetExpiryResponse};
 
 const EMITTER_INTERVAL: Duration = Duration::from_secs(1);
 

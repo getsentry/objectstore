@@ -255,8 +255,8 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use axum::routing::{get, post};
     use objectstore_service::StorageService;
-    use objectstore_service::backend::in_memory::InMemoryBackend;
     use objectstore_service::encryption::Cipher;
+    use objectstore_service::storage::in_memory::InMemoryBackend;
     use tower::ServiceExt;
 
     use crate::auth::PublicKeyDirectory;

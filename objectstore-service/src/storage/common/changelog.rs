@@ -29,9 +29,9 @@ use sentry::{Hub, SentryFutureExt};
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
-use crate::backend::common::{Backend, HighVolumeBackend, TieredMetadata};
 use crate::error::Result;
 use crate::id::ObjectId;
+use crate::storage::common::{Backend, HighVolumeBackend, TieredMetadata};
 
 /// Initial delay for exponential backoff retries in background cleanup tasks.
 const INITIAL_BACKOFF: Duration = Duration::from_millis(100);
@@ -503,7 +503,7 @@ mod tests {
     /// so that a future recovery pass can identify and clean up orphaned blobs.
     #[test]
     fn runtime_drop_while_pending_preserves_log_entry() {
-        use crate::backend::in_memory::InMemoryBackend;
+        use crate::storage::in_memory::InMemoryBackend;
 
         let log = InMemoryChangeLog::default();
         let manager = ChangeManager::new(

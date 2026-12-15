@@ -132,7 +132,7 @@ pub trait ChangeStream: fmt::Debug + Send + Sync + 'static {
     /// Call this during shutdown to drain the change stream queue.
     /// Waits for reported records to be delivered, or until `timeout` elapses.
     ///
-    /// Awaited from [`Backend::join`](crate::backend::common::Backend::join) so records
+    /// Awaited from [`Backend::join`](crate::storage::common::Backend::join) so records
     /// reported just before shutdown are not lost.
     async fn join(&self, timeout: Duration);
 }
@@ -163,7 +163,7 @@ pub enum ChangeStreamError {
 
 /// Drains `change_stream`, bounded by [`FLUSH_TIMEOUT`].
 ///
-/// Backends call this from [`Backend::join`](crate::backend::common::Backend::join) so
+/// Backends call this from [`Backend::join`](crate::storage::common::Backend::join) so
 /// records reported just before shutdown are not silently lost.
 pub async fn flush_change_stream(change_stream: &Arc<dyn ChangeStream>) {
     change_stream.join(FLUSH_TIMEOUT).await;

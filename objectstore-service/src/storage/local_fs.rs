@@ -91,15 +91,15 @@ use tokio::sync::Semaphore;
 use tokio_util::io::{ReaderStream, StreamReader};
 use uuid::Uuid;
 
-use crate::backend::common::{
-    self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, PutResponse, SetExpiryResponse,
-};
 use crate::change_stream::{
     ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
 };
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session};
+use crate::storage::common::{
+    self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, PutResponse, SetExpiryResponse,
+};
 use crate::stream::{self, ClientStream};
 
 /// Number of times [`DraftDirectory::run`] creates the directories before giving up.
@@ -1025,8 +1025,8 @@ mod tests {
     use objectstore_inventory_tracker::test_utils::DummyProducer;
 
     use super::*;
-    use crate::backend::common::ExpiryTarget;
     use crate::id::ObjectContext;
+    use crate::storage::common::ExpiryTarget;
     use crate::stream;
 
     async fn upload_token(backend: &LocalFsBackend, id: &ObjectId, length: u64) -> Session {

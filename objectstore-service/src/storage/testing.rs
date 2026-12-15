@@ -8,9 +8,9 @@
 //! # Example
 //!
 //! ```rust
-//! use crate::backend::testing::{Hooks, TestBackend};
-//! use crate::backend::in_memory::InMemoryBackend;
-//! use crate::backend::common::DeleteResponse;
+//! use crate::storage::testing::{Hooks, TestBackend};
+//! use crate::storage::in_memory::InMemoryBackend;
+//! use crate::storage::common::DeleteResponse;
 //! use crate::error::Result;
 //! use crate::id::ObjectId;
 //! use objectstore_types::time::Timestamp;
@@ -46,15 +46,15 @@ use objectstore_types::time::Timestamp;
 use objectstore_types::range::ByteRange;
 use objectstore_types::resumable::UploadProgress;
 
-use crate::backend::common::{
+use crate::error::Result;
+use crate::id::ObjectId;
+use crate::resumable::{BackendToken, Session};
+use crate::storage::common::{
     Backend, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, MetadataResponse,
     PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate, TieredWrite,
     Tombstone,
 };
-use crate::backend::in_memory::InMemoryBackend;
-use crate::error::Result;
-use crate::id::ObjectId;
-use crate::resumable::{BackendToken, Session};
+use crate::storage::in_memory::InMemoryBackend;
 use crate::stream::ClientStream;
 
 /// Hooks for [`TestBackend`].

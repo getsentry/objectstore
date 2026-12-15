@@ -62,19 +62,19 @@ does not bring down the service.
 
 # Two-Tier Backend System
 
-[`TieredStorage`](backend::tiered::TieredStorage) is the
-[`Backend`](backend::common::Backend) implementation that provides the two-tier
+[`TieredStorage`](storage::tiered::TieredStorage) is the
+[`Backend`](storage::common::Backend) implementation that provides the two-tier
 system. It is the typical backend passed to [`StorageService::new`], though any
 `Backend` implementation can be used. The two-tier split exists because no
 single storage system optimally handles both small, frequently-accessed objects
 and large, infrequently-accessed ones:
 
 - **High-volume backend** (typically
-  [BigTable](backend::StorageConfig::BigTable)): optimized for low-latency reads
+  [BigTable](storage::StorageConfig::BigTable)): optimized for low-latency reads
   and writes of small objects. Objects in practice are small (metadata blobs,
   event attachments, etc.), so this path handles the majority of traffic by
   volume.
-- **Long-term backend** (typically [GCS](backend::StorageConfig::Gcs)):
+- **Long-term backend** (typically [GCS](storage::StorageConfig::Gcs)):
   optimized for large objects and long retention periods where per-byte storage
   cost matters more than access latency.
 
@@ -83,7 +83,7 @@ size to the high-volume backend; objects exceeding it go to the long-term
 backend. The backend rejects Resumable Upload creation requests when the
 given object size is below this threshold.
 
-See [`backend::StorageConfig`] for available backend implementations.
+See [`storage::StorageConfig`] for available backend implementations.
 
 ## Redirect Tombstones
 
@@ -94,7 +94,7 @@ backend: they either find the object directly (small) or follow the tombstone's
 target to long-term storage (large), without probing both backends.
 
 How tombstones are physically stored is determined by the
-[`HighVolumeBackend`](crate::backend::common::HighVolumeBackend)
+[`HighVolumeBackend`](crate::storage::common::HighVolumeBackend)
 implementation. Refer to the backend's own documentation for storage format
 details.
 
@@ -103,15 +103,15 @@ details.
 Because a single logical object may span both backends (tombstone in HV, payload
 in LT), mutations must keep them in sync without distributed locks. The
 high-volume backend must implement
-[`HighVolumeBackend`](backend::common::HighVolumeBackend), which provides
+[`HighVolumeBackend`](storage::common::HighVolumeBackend), which provides
 compare-and-swap operations that `TieredStorage` uses to atomically commit
 cross-tier state changes — rolling back on conflict so that concurrent writers
 never corrupt each other's data. After the commit point, cleanup of the
 now-unreferenced LT blob is performed in the background so the caller is not
-blocked by cross-backend I/O. [`Backend::join`](backend::common::Backend::join)
+blocked by cross-backend I/O. [`Backend::join`](storage::common::Backend::join)
 waits for outstanding cleanup during graceful shutdown.
 
-See the [`backend::tiered`] module documentation for the per-operation
+See the [`storage::tiered`] module documentation for the per-operation
 sequences.
 
 # Cost of Goods Sold (COGS) Accounting
@@ -129,7 +129,7 @@ label derived from the usecase once per operation. Batch operations are also
 counted. This counter can be straightforwardly summed by
 `app_feature`.
 
-The counter is incremented in the [`CountingBackend`](backend::counting::CountingBackend)
+The counter is incremented in the [`CountingBackend`](storage::common::counting::CountingBackend)
 decorator which [`StorageService::new`] applies to its backend. Wrapping the
 outermost decorator owned by `StorageService` covers every operation called by
 `StorageService` itself as well as batched operations that are run through
@@ -160,7 +160,7 @@ for per-backend information.
 
 Each row in the inventory table has an anonymized hash of an `ObjectId` as well
 as the row's size, expiry, Sentry org/project, `app_feature`, and relevant
-backend. When using [`TieredStorage`](backend::tiered::TieredStorage)'s
+backend. When using [`TieredStorage`](storage::tiered::TieredStorage)'s
 long-term backend the inventory table will contain _two rows_ for an object: a
 row for the actual object and its size in long-term backend, and a separate row
 for the tombstone and the tombstone's size in the high-volume backend.
@@ -199,15 +199,15 @@ A `begin_*` is not always followed by a `commit_*`, so `begin_*` gives an upper
 bound on what is stored, e.g. for cleaning up expired data.
 
 The stream describes physical storage per backend. When using
-[`TieredStorage`](backend::tiered::TieredStorage), objects that are stored in
+[`TieredStorage`](storage::tiered::TieredStorage), objects that are stored in
 long-term storage will emit a change record for the actual object in long-term
 storage as well as for the tombstone record in high-volume storage.
 
 `size` is a count of bytes that the backend actually stores for an object. This
 includes object payloads, metadata, and sometimes backend-specific overhead.
 
-Decorators such as [`CountingBackend`](backend::counting::CountingBackend) and
-[`TieredStorage`](backend::tiered::TieredStorage) don't publish change streams
+Decorators such as [`CountingBackend`](storage::common::counting::CountingBackend) and
+[`TieredStorage`](storage::tiered::TieredStorage) don't publish change streams
 of their own; only leaf backends that actually own bytes do.
 
 Not every backend can tell whether a delete removed anything. Some backends may
@@ -313,15 +313,15 @@ continues where it stopped instead of starting over. That is worth the extra rou
 trips for objects large enough that re-sending the whole payload is expensive.
 
 [`StorageService`] exposes four operations, each a method on
-[`Backend`](backend::common::Backend), which run in this sequence:
+[`Backend`](storage::common::Backend), which run in this sequence:
 
-1. [`create_upload_session`](backend::common::Backend::create_upload_session)
+1. [`create_upload_session`](storage::common::Backend::create_upload_session)
    declares the total size and metadata, and returns a session token when the backend accepts the
    upload.
-2. [`put_chunk`](backend::common::Backend::put_chunk) writes bytes at an offset and
+2. [`put_chunk`](storage::common::Backend::put_chunk) writes bytes at an offset and
    reports the offset now persisted.
 3. After a failure while the session is still open,
-   [`upload_offset`](backend::common::Backend::upload_offset) reports where the backend stands,
+   [`upload_offset`](storage::common::Backend::upload_offset) reports where the backend stands,
    so the caller resumes from there.
 4. The chunk carrying the last byte completes the upload. There is no separate completion call —
    the backend recognizes that chunk from the declared total size and makes the object available

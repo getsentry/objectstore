@@ -64,16 +64,16 @@ use std::time::Duration;
 use anyhow::Result;
 use bytes::Bytes;
 use figment::providers::{Env, Format, Serialized, Yaml};
-use objectstore_service::backend::local_fs::FileSystemConfig;
 #[cfg(feature = "storage-cogs")]
 use objectstore_service::change_stream::CostTrackerConfig;
 use objectstore_service::encryption::Cipher;
+use objectstore_service::storage::local_fs::FileSystemConfig;
 use objectstore_types::auth::Permission;
 use secrecy::{CloneableSecret, SecretBox, SerializableSecret, zeroize::Zeroize};
 use serde::{Deserialize, Serialize};
 
 pub use objectstore_log::{LevelFilter, LogFormat, LoggingConfig};
-pub use objectstore_service::backend::StorageConfig;
+pub use objectstore_service::storage::StorageConfig;
 
 use crate::killswitches::Killswitches;
 use crate::rate_limits::RateLimits;
@@ -948,7 +948,7 @@ impl Config {
 mod tests {
     use std::io::Write;
 
-    use objectstore_service::backend::HighVolumeStorageConfig;
+    use objectstore_service::storage::HighVolumeStorageConfig;
     use secrecy::ExposeSecret;
 
     use crate::killswitches::Killswitch;

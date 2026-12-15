@@ -48,17 +48,17 @@ use serde::{Deserialize, Serialize};
 use tonic::Code;
 use tracing::Instrument;
 
-use crate::backend::common::{
-    self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, MetadataResponse,
-    PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate, TieredWrite,
-    Tombstone,
-};
 use crate::change_stream::{
     ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
 };
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::gcp_auth::PrefetchingTokenProvider;
 use crate::id::ObjectId;
+use crate::storage::common::{
+    self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, MetadataResponse,
+    PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate, TieredWrite,
+    Tombstone,
+};
 use crate::stream::{ChunkedBytes, ClientStream};
 
 /// Configuration for [`BigTableBackend`].
@@ -1632,8 +1632,8 @@ mod tests {
     use objectstore_types::scope::{Scope, Scopes};
 
     use super::*;
-    use crate::backend::common::ExpiryTarget;
     use crate::id::ObjectContext;
+    use crate::storage::common::ExpiryTarget;
     use crate::stream;
 
     // NB: Most of these tests require a BigTable emulator running. This is done

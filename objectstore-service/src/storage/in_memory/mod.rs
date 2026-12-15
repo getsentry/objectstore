@@ -16,14 +16,14 @@ use bytes::{Bytes, BytesMut};
 use futures_util::TryStreamExt;
 use objectstore_types::metadata::Metadata;
 
-use crate::backend::common::{
-    self, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, PutResponse,
-    SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate, TieredWrite, Tombstone,
-};
 use crate::change_stream::{ChangeStream, NoopStream, flush_change_stream};
 use crate::error::{ErrorKind, Result};
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session, UploadProgress};
+use crate::storage::common::{
+    self, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, PutResponse,
+    SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate, TieredWrite, Tombstone,
+};
 use crate::stream::ClientStream;
 
 /// An entry in the in-memory store.
@@ -773,8 +773,8 @@ mod tests {
     use objectstore_types::scope::{Scope, Scopes};
 
     use super::*;
-    use crate::backend::common::{Backend, ExpiryTarget};
     use crate::id::ObjectContext;
+    use crate::storage::common::{Backend, ExpiryTarget};
     use crate::stream;
 
     fn make_id() -> ObjectId {

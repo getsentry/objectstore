@@ -98,7 +98,7 @@ impl App {
 mod tests {
     use axum::body::{Body, to_bytes};
     use axum::http::StatusCode;
-    use objectstore_service::backend::local_fs::FileSystemConfig;
+    use objectstore_service::storage::local_fs::FileSystemConfig;
     use sentry::protocol::{Context, EnvelopeItem, TraceContext, Transaction};
     use tower::ServiceExt;
     use tracing_subscriber::prelude::*;

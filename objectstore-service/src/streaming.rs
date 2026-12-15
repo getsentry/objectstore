@@ -30,12 +30,12 @@ use objectstore_types::batch::OperationKind;
 use objectstore_types::metadata::Metadata;
 use objectstore_types::time::Timestamp;
 
-use crate::backend::common::Backend;
 use crate::background::RenewalScheduler;
 use crate::concurrency::ConcurrencyLimiter;
 use crate::error::{Error, Result};
 use crate::id::{ObjectContext, ObjectId, ObjectKey};
 use crate::service::GetResponse;
+use crate::storage::common::Backend;
 
 /// An insert operation: stores an object at the given key.
 #[derive(Debug)]
@@ -370,13 +370,13 @@ mod tests {
     use objectstore_types::time::Timestamp;
 
     use super::*;
-    use crate::backend::common::{ExpiryUpdate, PutResponse, SetExpiryResponse};
-    use crate::backend::in_memory::InMemoryBackend;
-    use crate::backend::testing::{Hooks, TestBackend};
     use crate::concurrency::ConcurrencyLimiter;
     use crate::encryption::Cipher;
     use crate::error::{Error, ErrorKind};
     use crate::service::StorageService;
+    use crate::storage::common::{ExpiryUpdate, PutResponse, SetExpiryResponse};
+    use crate::storage::in_memory::InMemoryBackend;
+    use crate::storage::testing::{Hooks, TestBackend};
     use crate::stream::{self, ClientStream};
 
     fn make_context() -> ObjectContext {

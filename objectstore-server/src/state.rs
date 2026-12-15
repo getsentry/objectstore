@@ -13,7 +13,7 @@ use objectstore_service::change_stream::ChangeStreamFactory;
 use objectstore_service::concurrency::ConcurrencyLimiter;
 use objectstore_service::encryption::Cipher;
 use objectstore_service::id::ObjectContext;
-use objectstore_service::{StorageService, backend};
+use objectstore_service::{StorageService, storage};
 use tokio::runtime::Handle;
 
 use crate::auth::PublicKeyDirectory;
@@ -82,7 +82,7 @@ impl Services {
                 cipher
             }
         };
-        let backend = backend::from_config(config.storage.clone(), &streams).await?;
+        let backend = storage::from_config(config.storage.clone(), &streams).await?;
         let concurrency = ConcurrencyLimiter::new(config.service.max_concurrency)
             .with_queue(config.service.concurrency_queue)
             .with_timeout(config.service.concurrency_timeout)

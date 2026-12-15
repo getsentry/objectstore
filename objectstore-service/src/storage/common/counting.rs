@@ -22,13 +22,13 @@ use objectstore_types::resumable::UploadProgress;
 use objectstore_types::time::Timestamp;
 use objectstore_types::usecase::Usecase;
 
-use crate::backend::common::{
-    Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
-    SetExpiryResponse,
-};
 use crate::error::Result;
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session};
+use crate::storage::common::{
+    Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
+    SetExpiryResponse,
+};
 use crate::stream::ClientStream;
 
 /// Increments `cogs.usage` by one operation for the given `usecase`.
@@ -157,8 +157,8 @@ mod tests {
     use objectstore_types::scope::{Scope, Scopes};
 
     use super::*;
-    use crate::backend::in_memory::InMemoryBackend;
     use crate::id::ObjectContext;
+    use crate::storage::in_memory::InMemoryBackend;
     use crate::stream;
 
     fn object_id(usecase: &str) -> ObjectId {

@@ -19,14 +19,14 @@ use objectstore_types::range::{ByteRange, ContentRange};
 use objectstore_types::resumable::{SessionToken as EncryptedSessionToken, UploadProgress};
 use objectstore_types::time::Timestamp;
 
-use crate::backend::common::{Backend, ExpiryUpdate, SetExpiryResponse};
-use crate::backend::counting::CountingBackend;
 use crate::background::RenewalScheduler;
 use crate::concurrency::ConcurrencyLimiter;
 use crate::encryption::Cipher;
 use crate::error::{ErrorKind, Result, ResultExt as _};
 use crate::id::{ObjectContext, ObjectId};
 use crate::resumable::Session;
+use crate::storage::common::counting::CountingBackend;
+use crate::storage::common::{Backend, ExpiryUpdate, SetExpiryResponse};
 use crate::stream::{ClientStream, PayloadStream};
 use crate::streaming::StreamExecutor;
 
@@ -63,7 +63,7 @@ pub const DEFAULT_BACKGROUND_QUEUE_LIMIT: usize = 1_000;
 /// It delegates all storage operations to the backend supplied at construction,
 /// adding task spawning, panic isolation, and a concurrency limit on top.
 ///
-/// The typical backend is [`TieredStorage`](crate::backend::tiered::TieredStorage),
+/// The typical backend is [`TieredStorage`](crate::storage::tiered::TieredStorage),
 /// which provides size-based routing to high-volume and long-term backends along
 /// with redirect tombstone management. Any type implementing [`Backend`] can be used.
 ///
@@ -102,7 +102,7 @@ impl StorageService {
     /// The backend is wrapped in a [`CountingBackend`] which increments a COGS usage counter for
     /// each operation run. Single-object operations served directly by `StorageService` are covered
     /// as we batched operations served by [`StreamExecutor`]. See
-    /// [`backend::counting`](crate::backend::counting) for details.
+    /// [`storage::common::counting`](crate::storage::common::counting) for details.
     pub fn new(backend: Box<dyn Backend>, cipher: Cipher) -> Self {
         let inner: Arc<dyn Backend> = Arc::new(CountingBackend::new(backend));
         let concurrency = ConcurrencyLimiter::new(DEFAULT_CONCURRENCY_LIMIT);
@@ -479,15 +479,15 @@ mod tests {
     use objectstore_types::scope::{Scope, Scopes};
 
     use super::*;
-    use crate::backend::bigtable::{BigTableBackend, BigTableConfig};
-    use crate::backend::changelog::NoopChangeLog;
-    use crate::backend::common::{ExpiryTarget, HighVolumeBackend, PutResponse, TieredWrite};
-    use crate::backend::gcs::{GcsBackend, GcsConfig};
-    use crate::backend::in_memory::InMemoryBackend;
-    use crate::backend::testing::{Hooks, TestBackend};
-    use crate::backend::tiered::TieredStorage;
     use crate::change_stream::ChangeStreamFactory;
     use crate::resumable::BackendToken;
+    use crate::storage::bigtable::{BigTableBackend, BigTableConfig};
+    use crate::storage::common::changelog::NoopChangeLog;
+    use crate::storage::common::{ExpiryTarget, HighVolumeBackend, PutResponse, TieredWrite};
+    use crate::storage::gcs::{GcsBackend, GcsConfig};
+    use crate::storage::in_memory::InMemoryBackend;
+    use crate::storage::testing::{Hooks, TestBackend};
+    use crate::storage::tiered::TieredStorage;
     use crate::stream::{self, ClientStream};
 
     #[derive(Clone, Debug, Default)]

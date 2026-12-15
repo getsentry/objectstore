@@ -7,7 +7,7 @@
 //!   [`ClientError`] as the error type so backends can distinguish a broken
 //!   client connection from a backend I/O failure (400 vs 500).
 //! - [`PayloadStream`] — outgoing data returned from
-//!   [`Backend::get_object`](crate::backend::common::Backend::get_object).
+//!   [`Backend::get_object`](crate::storage::common::Backend::get_object).
 
 use std::error::Error;
 use std::fmt;
@@ -19,7 +19,7 @@ use bytes::{Bytes, BytesMut};
 use futures_util::stream::BoxStream;
 use futures_util::{Stream, StreamExt, TryStreamExt};
 
-/// Outgoing byte stream returned by [`Backend::get_object`](crate::backend::common::Backend::get_object).
+/// Outgoing byte stream returned by [`Backend::get_object`](crate::storage::common::Backend::get_object).
 ///
 /// Use [`single`] to construct a single-chunk `PayloadStream` from an owned value.
 pub type PayloadStream = BoxStream<'static, io::Result<Bytes>>;

@@ -13,17 +13,17 @@ use objectstore_types::time::Timestamp;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Body, IntoUrl, Method, RequestBuilder, Response, StatusCode};
 
-use super::extensions::{ResponseExt, SendTraced};
-use crate::backend::common::{
-    self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
-    SetExpiryResponse,
-};
-use crate::backend::extensions::ReqwestResultExt;
+use super::common::http::{ResponseExt, SendTraced};
 use crate::change_stream::{
     ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
 };
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::id::ObjectId;
+use crate::storage::common::http::ReqwestResultExt;
+use crate::storage::common::{
+    self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
+    SetExpiryResponse,
+};
 use crate::stream::{ClientStream, counting_stream};
 
 /// Configuration for [`S3CompatibleBackend`].
@@ -561,8 +561,8 @@ mod tests {
     use objectstore_types::scope::{Scope, Scopes};
 
     use super::*;
-    use crate::backend::common::Backend;
     use crate::id::ObjectContext;
+    use crate::storage::common::Backend;
     use crate::stream;
 
     // NB: To run these tests, you need to have SeaweedFS running. This is done
