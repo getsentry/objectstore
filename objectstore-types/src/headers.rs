@@ -1,13 +1,12 @@
-//! Content disposition and escaping for free-form values carried in HTTP headers.
+//! Utilities for HTTP headers.
 //!
-//! HTTP header values carry only visible ASCII, so any value that may contain arbitrary Unicode —
-//! an object key, a filename, a custom metadata value — has to be escaped to survive the
-//! transport. This module owns that escaping for the whole workspace: it is the only place that
-//! depends on [`percent_encoding`], so callers escape by name rather than by assembling a
-//! character set of their own.
+//! # Escaping
 //!
-//! Encoding is a property of the *transport*, never of the value: everything in memory holds the
-//! logical string, and [`encode_header_value`] is applied only when writing a header.
+//! Objectstore uses visible ASCII in header values. Object keys, filenames and custom metadata
+//! can contain arbitrary Unicode, so they need escaping when written to a header.
+//!
+//! Keep the original string in memory. Use [`encode_header_value`] for a full header value
+//! and [`ExtValue`] for an RFC 8187 parameter such as `filename*`.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -201,6 +200,7 @@ impl fmt::Display for ExtValue<'_> {
 /// Whether a browser should download an object or display it inline.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ContentDisposition {
     /// Download the object (the default).
     #[default]

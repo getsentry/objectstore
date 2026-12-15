@@ -329,7 +329,7 @@ methods on the token request returned from `create_token`.
 
 For a time-limited link to one object, use [`Session::presigned_object_url`]
 with a [`TokenGenerator`]. The URL authorizes both GET and HEAD without a
-separate token. This API is experimental.
+separate token.
 
 ### Tracing
 

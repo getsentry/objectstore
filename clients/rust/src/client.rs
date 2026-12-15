@@ -376,12 +376,19 @@ pub(crate) struct ClientInner {
     reqwest: reqwest::Client,
     service_url: Url,
     propagate_traces: bool,
-    pub(crate) token: Option<TokenProvider>,
+    token: Option<TokenProvider>,
 }
 
 impl ClientInner {
     pub fn spool_dir(&self) -> Option<&Path> {
         self.spool_dir.as_deref()
+    }
+
+    pub fn token_generator(&self) -> Option<&crate::TokenGenerator> {
+        match &self.token {
+            Some(TokenProvider::Generator(generator)) => Some(generator),
+            Some(TokenProvider::Static(_)) | None => None,
+        }
     }
 }
 

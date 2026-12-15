@@ -8,7 +8,7 @@ use objectstore_types::presign::{
 use reqwest::Method;
 use url::Url;
 
-use super::{TokenError, TokenProvider};
+use super::TokenError;
 use crate::instrument::OperationSpan;
 use crate::{Error, Session};
 
@@ -19,8 +19,6 @@ impl Session {
     /// an auth token until it expires. Pass the URL on verbatim, as changes to the
     /// encoded path or query values invalidate the signature. Credentials, query
     /// parameters and fragments from the service URL are excluded.
-    ///
-    /// **Experimental:** this API may change in a future release.
     ///
     /// ```no_run
     /// # fn example(session: &objectstore_client::Session) -> objectstore_client::Result<()> {
@@ -83,9 +81,11 @@ impl PresignedUrlBuilder<'_> {
     /// days, the URL would drop part of the object key (a `.` or `..` path segment,
     /// tab, or newline), or signing fails.
     pub fn sign(self) -> crate::Result<Url> {
-        let Some(TokenProvider::Generator(generator)) = &self.session.client.token else {
-            return Err(Error::MissingTokenGenerator);
-        };
+        let generator = self
+            .session
+            .client
+            .token_generator()
+            .ok_or(Error::MissingTokenGenerator)?;
         if self.duration > MAX_PRESIGN_DURATION {
             return Err(Error::PresignDurationTooLong);
         }
