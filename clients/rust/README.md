@@ -327,6 +327,10 @@ let client = Client::builder("http://localhost:8888/")
 To create a token with narrower permissions or a different expiry, use the
 methods on the token request returned from `create_token`.
 
+For a time-limited link to one object, use [`Session::presigned_object_url`]
+with a [`TokenGenerator`]. The URL authorizes both GET and HEAD without a
+separate token. This API is experimental.
+
 ### Tracing
 
 With the `tracing` feature, every operation that talks to Objectstore runs in an

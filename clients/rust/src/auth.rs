@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Scope, ScopeInner};
 
+mod presign;
+
 pub use objectstore_types::auth::Permission;
+pub use presign::{ContentDisposition, PresignedUrlBuilder};
 
 const DEFAULT_EXPIRY_SECONDS: u64 = 60;
 const DEFAULT_PERMISSIONS: [Permission; 3] = [

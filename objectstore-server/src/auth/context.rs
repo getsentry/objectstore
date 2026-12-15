@@ -5,7 +5,7 @@ use http::Method;
 use jsonwebtoken::{Algorithm, Header, TokenData, Validation, decode, decode_header};
 use objectstore_service::id::ObjectContext;
 use objectstore_types::auth::Permission;
-use objectstore_types::presign::CanonicalRequest;
+use objectstore_types::presign::{CanonicalRequest, MAX_PRESIGN_DURATION};
 use objectstore_types::usecase::Usecase;
 use serde::{Deserialize, Serialize};
 
@@ -54,9 +54,6 @@ pub struct ScopedContext {
     /// The permissions that this request has been granted.
     pub permissions: HashSet<Permission>,
 }
-
-/// Maximum duration for a pre-signed URL.
-const MAX_PRESIGN_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60); // 7 days
 
 /// The pre-signing query parameters.
 #[derive(Debug, Deserialize)]

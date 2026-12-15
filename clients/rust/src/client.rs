@@ -376,7 +376,7 @@ pub(crate) struct ClientInner {
     reqwest: reqwest::Client,
     service_url: Url,
     propagate_traces: bool,
-    token: Option<TokenProvider>,
+    pub(crate) token: Option<TokenProvider>,
 }
 
 impl ClientInner {
@@ -519,6 +519,8 @@ pub type ClientStream = BoxStream<'static, io::Result<Bytes>>;
 
 impl Session {
     /// Generates a GET url to the object with the given `key`.
+    ///
+    /// For a time-limited URL that authorizes GET and HEAD, use [`Self::presigned_object_url`].
     ///
     /// This can then be used by downstream services to fetch the given object.
     /// NOTE however that the service does not strictly follow HTTP semantics,

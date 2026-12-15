@@ -33,12 +33,17 @@
 //! - canonical query string: every query parameter except `os_sig`, with keys
 //!   lowercased, sorted lexicographically by name and value, joined with `&`.
 
+use std::time::Duration;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{
     Signature, Signer, SigningKey as DalekSigningKey, VerifyingKey as DalekVerifyingKey,
 };
 use http::Method;
+
+/// Maximum validity of a pre-signed URL (one week).
+pub const MAX_PRESIGN_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Query parameter carrying the time at which the request was signed.
 pub const PARAM_TIMESTAMP: &str = "os_timestamp";
@@ -116,13 +121,18 @@ impl CanonicalRequest {
         Self(format!("{normalized_method}\n{path}\n{canonical_query}"))
     }
 
+    /// Returns the canonical bytes to sign with an external Ed25519 signer.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
     /// Signs this canonical form with Ed25519.
     ///
     /// Returns the base64url-encoded signature, suitable as the value of the
     /// [`PARAM_SIG`] query parameter.
     pub fn sign(&self, key: &SigningKey) -> String {
         let key = DalekSigningKey::from_bytes(key);
-        let signature = key.sign(self.0.as_bytes());
+        let signature = key.sign(self.as_bytes());
         URL_SAFE_NO_PAD.encode(signature.to_bytes())
     }
 
@@ -141,7 +151,7 @@ impl CanonicalRequest {
             .map_err(|_| Error::InvalidSignatureEncoding)?;
         let signature =
             Signature::from_slice(&bytes).map_err(|_| Error::InvalidSignatureEncoding)?;
-        key.verify_strict(self.0.as_bytes(), &signature)
+        key.verify_strict(self.as_bytes(), &signature)
             .map_err(|_| Error::VerificationFailed)
     }
 }
