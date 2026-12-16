@@ -6,11 +6,14 @@ import gzip
 import io
 import shutil
 import zlib
-from typing import IO, Protocol, cast
+from typing import IO, TYPE_CHECKING, Protocol, cast
 
 import zstandard
 
 from objectstore_client.metadata import Compression
+
+if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
 
 SUPPORTED_COMPRESSIONS: tuple[Compression, ...] = ("zstd", "gzip")
 """Compression algorithms that the client can apply and transparently decode."""
@@ -66,9 +69,10 @@ class _CompressionReader(io.RawIOBase):
     def readall(self) -> bytes:
         return self.read(-1)
 
-    def readinto(self, buffer: memoryview | bytearray) -> int:  # type: ignore[override]
-        data = self.read(len(buffer))
-        buffer[: len(data)] = data
+    def readinto(self, buffer: WriteableBuffer, /) -> int:
+        view = memoryview(buffer).cast("B")
+        data = self.read(len(view))
+        view[: len(data)] = data
         return len(data)
 
     def tell(self) -> int:

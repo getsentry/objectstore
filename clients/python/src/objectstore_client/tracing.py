@@ -4,7 +4,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
-import sentry_sdk
+import sentry_sdk.traces
 from sentry_sdk.traces import StreamedSpan
 
 from objectstore_client.scope import Scope

@@ -57,6 +57,7 @@ After editing Python files, run formatting, linting, and type checking:
 uv run ruff format
 uv run ruff check
 uv run mypy .
+uv run ty check
 ```
 
 Fix any issues before responding.

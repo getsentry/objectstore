@@ -66,6 +66,9 @@ jobs:
       - name: Run mypy
         run: uv run mypy .
 
+      - name: Run ty
+        run: uv run ty check
+
   test-all:
     name: Test (all features)
     runs-on: ubuntu-latest

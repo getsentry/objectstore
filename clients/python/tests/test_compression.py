@@ -1,6 +1,7 @@
 import gzip
 import io
 import random
+from collections.abc import Callable
 from typing import IO, cast
 from unittest.mock import Mock
 
@@ -97,8 +98,9 @@ def test_gzip_format() -> None:
     "compression,compress",
     [("zstd", zstandard.ZstdCompressor().compress), ("gzip", gzip.compress)],
 )
-def test_concatenated_members(compression: str, compress: object) -> None:
-    assert callable(compress)
+def test_concatenated_members(
+    compression: str, compress: Callable[[bytes], bytes]
+) -> None:
     stream = io.BytesIO(compress(b"hello ") + compress(b"world"))
     assert _compression.decompressing_reader(stream, compression).read() == (
         b"hello world"
