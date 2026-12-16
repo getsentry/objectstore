@@ -28,7 +28,8 @@ members = [
 
 [dependency-groups]
 dev = [
-    "devservices>=1.2.2",
+    # devservices 1.6.1 requires Python 3.13. objectstore-client supports 3.11.
+    "devservices>=1.2.2; python_version >= '3.13'",
     "pytest>=9.0.3",
     "pytest-cov>=4.1.0",
     "mypy>=1.17.1",
@@ -44,6 +45,7 @@ docs = [
 select = ["E", "F", "I", "UP"] # pycodestyle, pyflakes, isort, pyupgrade
 
 [tool.mypy]
+python_version = "3.11"
 no_implicit_reexport = true
 warn_unreachable = true
 warn_redundant_casts = true
