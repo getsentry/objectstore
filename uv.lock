@@ -138,18 +138,16 @@ wheels = [
 
 [[package]]
 name = "devservices"
-version = "1.5.5"
+version = "1.6.1"
 source = { registry = "https://pypi.devinfra.sentry.io/simple" }
 dependencies = [
     { name = "packaging" },
     { name = "pyyaml" },
-    { name = "sentry-devenv", version = "1.28.0", source = { registry = "https://pypi.devinfra.sentry.io/simple" }, marker = "python_full_version < '3.13'" },
-    { name = "sentry-devenv", version = "1.40.0", source = { registry = "https://pypi.devinfra.sentry.io/simple" }, marker = "python_full_version >= '3.13'" },
     { name = "sentry-sdk" },
     { name = "supervisor" },
 ]
 wheels = [
-    { url = "https://pypi.devinfra.sentry.io/wheels/devservices-1.5.5-py3-none-any.whl", hash = "sha256:7b88327c7e55340c89c65530c069c95e3a813d15f7350afa0041fc7256b316fb" },
+    { url = "https://pypi.devinfra.sentry.io/wheels/devservices-1.6.1-py3-none-any.whl", hash = "sha256:990804de305ba93f2bc054d29c74caa90895863ee5ba1ff8223b28d063963158" },
 ]
 
 [[package]]
@@ -298,7 +296,7 @@ docs = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "devservices", specifier = ">=1.2.2" },
+    { name = "devservices", specifier = ">=1.6.1" },
     { name = "mypy", specifier = ">=1.17.1" },
     { name = "prek", specifier = ">=0.5.10", index = "https://sfw.security.sentry.io/pypi/simple" },
     { name = "pytest", specifier = ">=9.0.3" },
@@ -484,37 +482,6 @@ wheels = [
     { url = "https://pypi.devinfra.sentry.io/wheels/ruff-0.14.10-py3-none-macosx_11_0_arm64.whl", hash = "sha256:d85713d522348837ef9df8efca33ccb8bd6fcfc86a2cde3ccb4bc9d28a18003d" },
     { url = "https://pypi.devinfra.sentry.io/wheels/ruff-0.14.10-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:6987ebe0501ae4f4308d7d24e2d0fe3d7a98430f5adfd0f1fead050a740a3a77" },
     { url = "https://pypi.devinfra.sentry.io/wheels/ruff-0.14.10-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:59aabd2e2c4fd614d2862e7939c34a532c04f1084476d6833dddef4afab87e9f" },
-]
-
-[[package]]
-name = "sentry-devenv"
-version = "1.28.0"
-source = { registry = "https://pypi.devinfra.sentry.io/simple" }
-resolution-markers = [
-    "python_full_version < '3.13'",
-]
-dependencies = [
-    { name = "sentry-sdk" },
-    { name = "typing-extensions" },
-]
-wheels = [
-    { url = "https://pypi.devinfra.sentry.io/wheels/sentry_devenv-1.28.0-py3-none-any.whl", hash = "sha256:304b603c561c4a0a206c7d1346aebf8ec44e6175f44ecce0b9c1a5848fb3f7ca" },
-]
-
-[[package]]
-name = "sentry-devenv"
-version = "1.40.0"
-source = { registry = "https://pypi.devinfra.sentry.io/simple" }
-resolution-markers = [
-    "python_full_version >= '3.15'",
-    "python_full_version >= '3.13' and python_full_version < '3.15'",
-]
-dependencies = [
-    { name = "sentry-sdk" },
-    { name = "typing-extensions" },
-]
-wheels = [
-    { url = "https://pypi.devinfra.sentry.io/wheels/sentry_devenv-1.40.0-py3-none-any.whl", hash = "sha256:abca5b8aa7afba0fc4aebbe33aba16bffd708074edf58f48b8c07071f75a9b55" },
 ]
 
 [[package]]
