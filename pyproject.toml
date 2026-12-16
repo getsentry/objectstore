@@ -28,8 +28,9 @@ members = [
 
 [dependency-groups]
 dev = [
-    # devservices 1.6.1 requires Python 3.13. objectstore-client supports 3.11.
-    "devservices>=1.2.2; python_version >= '3.13'",
+    # devservices is raising requires-python to 3.13 (getsentry/devservices#371).
+    # objectstore-client supports 3.11.
+    "devservices>=1.6.1; python_version >= '3.13'",
     "pytest>=9.0.3",
     "pytest-cov>=4.1.0",
     "mypy>=1.17.1",
