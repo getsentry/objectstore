@@ -13,12 +13,12 @@ use objectstore_types::time::Timestamp;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Body, IntoUrl, Method, RequestBuilder, Response, StatusCode};
 
-use super::extensions::{ResponseExt, SendTraced};
+use super::common::extensions::{ResponseExt, SendTraced};
+use crate::backend::common::extensions::ReqwestResultExt;
 use crate::backend::common::{
     self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
     SetExpiryResponse,
 };
-use crate::backend::extensions::ReqwestResultExt;
 use crate::change_stream::{
     ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
 };

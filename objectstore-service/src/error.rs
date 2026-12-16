@@ -11,8 +11,8 @@ use std::fmt;
 
 use objectstore_log::Level;
 
+use crate::backend::common::registry::{RegistryError, RegistryErrorKind};
 use crate::change_stream::ChangeStreamError;
-use crate::registry::{RegistryError, RegistryErrorKind};
 
 /// A panic captured from a service task.
 #[derive(Debug)]

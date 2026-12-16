@@ -19,8 +19,8 @@ use objectstore_types::range::{ByteRange, ContentRange};
 use objectstore_types::resumable::{SessionToken as EncryptedSessionToken, UploadProgress};
 use objectstore_types::time::Timestamp;
 
+use crate::backend::common::counting::CountingBackend;
 use crate::backend::common::{Backend, ExpiryUpdate, SetExpiryResponse};
-use crate::backend::counting::CountingBackend;
 use crate::background::RenewalScheduler;
 use crate::concurrency::ConcurrencyLimiter;
 use crate::encryption::Cipher;
@@ -102,7 +102,7 @@ impl StorageService {
     /// The backend is wrapped in a [`CountingBackend`] which increments a COGS usage counter for
     /// each operation run. Single-object operations served directly by `StorageService` are covered
     /// as we batched operations served by [`StreamExecutor`]. See
-    /// [`backend::counting`](crate::backend::counting) for details.
+    /// [`backend::common::counting`](crate::backend::common::counting) for details.
     pub fn new(backend: Box<dyn Backend>, cipher: Cipher) -> Self {
         let inner: Arc<dyn Backend> = Arc::new(CountingBackend::new(backend));
         let concurrency = ConcurrencyLimiter::new(DEFAULT_CONCURRENCY_LIMIT);
@@ -480,7 +480,7 @@ mod tests {
 
     use super::*;
     use crate::backend::bigtable::{BigTableBackend, BigTableConfig};
-    use crate::backend::changelog::NoopChangeLog;
+    use crate::backend::common::changelog::NoopChangeLog;
     use crate::backend::common::{ExpiryTarget, HighVolumeBackend, PutResponse, TieredWrite};
     use crate::backend::gcs::{GcsBackend, GcsConfig};
     use crate::backend::in_memory::InMemoryBackend;

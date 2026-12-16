@@ -16,6 +16,12 @@ use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session};
 use crate::stream::{ClientStream, PayloadStream};
 
+pub mod changelog;
+pub mod counting;
+pub(super) mod extensions;
+pub(super) mod gcp_auth;
+pub mod registry;
+
 /// User agent string used for outgoing requests.
 ///
 /// This intentionally has a "sentry" prefix so that it can easily be traced back to us.

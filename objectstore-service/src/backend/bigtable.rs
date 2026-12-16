@@ -48,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use tonic::Code;
 use tracing::Instrument;
 
+use crate::backend::common::gcp_auth::PrefetchingTokenProvider;
 use crate::backend::common::{
     self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, MetadataResponse,
     PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate, TieredWrite,
@@ -57,7 +58,6 @@ use crate::change_stream::{
     ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
 };
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
-use crate::gcp_auth::PrefetchingTokenProvider;
 use crate::id::ObjectId;
 use crate::stream::{ChunkedBytes, ClientStream};
 
