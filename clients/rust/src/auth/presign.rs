@@ -25,11 +25,11 @@ impl Session {
     /// use std::time::Duration;
     /// use objectstore_client::ContentDisposition;
     ///
-    /// let url = session.presigned_object_url("my/file.txt").sign()?;
+    /// let url = session.presigned_object_url("my/file.txt").build()?;
     /// let inline = session.presigned_object_url("my/file.txt")
     ///     .duration(Duration::from_secs(1800))
     ///     .response_content_disposition(ContentDisposition::Inline)
-    ///     .sign()?;
+    ///     .build()?;
     /// # Ok(())
     /// # }
     /// ```
@@ -44,7 +44,7 @@ impl Session {
 }
 
 /// A pre-signed URL configured through [`Session::presigned_object_url`].
-#[must_use = "call .sign() to generate the URL"]
+#[must_use = "call .build() to generate the URL"]
 #[derive(Debug)]
 pub struct PresignedUrlBuilder<'a> {
     session: &'a Session,
@@ -70,7 +70,7 @@ impl PresignedUrlBuilder<'_> {
         self
     }
 
-    /// Signs the URL locally with the session's [`TokenGenerator`](crate::TokenGenerator).
+    /// Builds and signs the URL locally with the session's [`TokenGenerator`](crate::TokenGenerator).
     ///
     /// Only the generator's signing key is used. Its JWT permissions and expiry
     /// do not apply to pre-signed URLs. The server requires read access for the key.
@@ -80,7 +80,7 @@ impl PresignedUrlBuilder<'_> {
     /// Returns an error if the session has no generator, the duration exceeds seven
     /// days, the URL would drop part of the object key (a `.` or `..` path segment,
     /// tab, or newline), or signing fails.
-    pub fn sign(self) -> crate::Result<Url> {
+    pub fn build(self) -> crate::Result<Url> {
         let generator = self
             .session
             .client

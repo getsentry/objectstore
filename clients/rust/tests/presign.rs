@@ -21,7 +21,7 @@ async fn presigned_url_authorizes_get_and_head() -> anyhow::Result<()> {
         .send()
         .await?;
 
-    let url = session.presigned_object_url(key).sign()?;
+    let url = session.presigned_object_url(key).build()?;
     let http = reqwest::Client::new();
     let response = http.get(url.clone()).send().await?;
     assert_eq!(response.status(), StatusCode::OK);
@@ -35,7 +35,7 @@ async fn presigned_url_authorizes_get_and_head() -> anyhow::Result<()> {
     let inline = session
         .presigned_object_url(key)
         .response_content_disposition(ContentDisposition::Inline)
-        .sign()?;
+        .build()?;
     let response = http.get(inline.clone()).send().await?;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -57,7 +57,7 @@ fn presigned_url_options() -> anyhow::Result<()> {
         .build()?
         .session(Usecase::from_static("testing").for_organization(1))?;
 
-    let url = session.presigned_object_url("key").sign()?;
+    let url = session.presigned_object_url("key").build()?;
     assert_eq!(url.username(), "");
     assert_eq!(url.password(), None);
     assert_eq!(url.fragment(), None);
@@ -71,23 +71,23 @@ fn presigned_url_options() -> anyhow::Result<()> {
         .presigned_object_url("key")
         .duration(Duration::from_millis(1500))
         .response_content_disposition(ContentDisposition::Attachment)
-        .sign()?;
+        .build()?;
     let query: BTreeMap<_, _> = url.query_pairs().collect();
     assert_eq!(query["os_duration"], "2");
     assert_eq!(query["response-content-disposition"], "attachment");
 
     let week = Duration::from_secs(7 * 86400);
-    session.presigned_object_url("key").duration(week).sign()?;
+    session.presigned_object_url("key").duration(week).build()?;
     assert!(matches!(
         session
             .presigned_object_url("key")
             .duration(week + Duration::from_nanos(1))
-            .sign(),
+            .build(),
         Err(Error::PresignDurationTooLong)
     ));
     for key in ["a/./b", "a/../b", "a\tb", "a\nb", "a\rb"] {
         assert!(matches!(
-            session.presigned_object_url(key).sign(),
+            session.presigned_object_url(key).build(),
             Err(Error::InvalidUrl { .. })
         ));
     }
@@ -102,7 +102,7 @@ fn presigned_url_requires_a_signing_key() -> anyhow::Result<()> {
             .build()?
             .session(Usecase::from_static("testing").scope())?;
         assert!(matches!(
-            session.presigned_object_url("key").sign(),
+            session.presigned_object_url("key").build(),
             Err(Error::MissingTokenGenerator)
         ));
     }
