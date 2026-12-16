@@ -138,7 +138,7 @@ wheels = [
 
 [[package]]
 name = "devservices"
-version = "1.6.0"
+version = "1.6.1"
 source = { registry = "https://pypi.devinfra.sentry.io/simple" }
 dependencies = [
     { name = "packaging" },
@@ -147,7 +147,7 @@ dependencies = [
     { name = "supervisor" },
 ]
 wheels = [
-    { url = "https://pypi.devinfra.sentry.io/wheels/devservices-1.6.0-py3-none-any.whl", hash = "sha256:fce64373cd00c859f42ff2a6b253dc0003972eb684432412ecf8aa3a90ef6852" },
+    { url = "https://pypi.devinfra.sentry.io/wheels/devservices-1.6.1-py3-none-any.whl", hash = "sha256:990804de305ba93f2bc054d29c74caa90895863ee5ba1ff8223b28d063963158" },
 ]
 
 [[package]]
@@ -296,7 +296,7 @@ docs = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "devservices", specifier = ">=1.6.0" },
+    { name = "devservices", specifier = ">=1.6.1" },
     { name = "mypy", specifier = ">=1.17.1" },
     { name = "prek", specifier = ">=0.5.10", index = "https://sfw.security.sentry.io/pypi/simple" },
     { name = "pytest", specifier = ">=9.0.3" },
