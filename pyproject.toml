@@ -1,7 +1,7 @@
 [project]
 name = "objectstore"
 version = "0.0.0"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 
 [tool.uv]
 required-version = ">=0.9.18"
