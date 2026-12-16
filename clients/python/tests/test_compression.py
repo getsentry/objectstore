@@ -1,3 +1,4 @@
+import array
 import gzip
 import io
 import random
@@ -92,6 +93,17 @@ def test_compress_into(compression: Compression) -> None:
 def test_gzip_format() -> None:
     reader = _compression.compressing_reader(io.BytesIO(PAYLOAD), "gzip")
     assert gzip.decompress(reader.read()) == PAYLOAD
+
+
+def test_compressing_reader_readinto_multibyte_buffer() -> None:
+    reader = _compression.compressing_reader(io.BytesIO(PAYLOAD), "gzip")
+    assert isinstance(reader, io.RawIOBase)
+    buffer = array.array("H", bytes(64))
+
+    read = reader.readinto(buffer)
+
+    assert read == 64
+    assert gzip.decompress(buffer.tobytes() + reader.read()) == PAYLOAD
 
 
 @pytest.mark.parametrize(
