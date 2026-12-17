@@ -1,6 +1,6 @@
 //! BigTable backend for high-volume, low-latency storage of small objects.
 //!
-//! # Row Format
+//! # Object Row Format
 //!
 //! Object row keys use the object's storage path. An object row contains either an **object** or a
 //! **tombstone** — never both. The two layouts are mutually exclusive and distinguished by
@@ -31,6 +31,34 @@
 //! read. Legacy tombstones expire naturally by TTL/GC; a successful conditional
 //! expiry extension upgrades them to the `r` format. Tombstone metadata in the historical `t`
 //! column is ignored; the corresponding `r` cell contains all information needed by readers.
+//!
+//! # Marker Row Format
+//!
+//! Marker row keys use either an object's `objects`-namespaced storage path or its
+//! `uploads`-namespaced uploads path. A marker row contains one of three marker types:
+//!
+//! | Marker type                | Column | Family    | Namespace | Content      |
+//! |----------------------------|--------|-----------|-----------|--------------|
+//! | Deletion                   | `d`    | `fg`/`fm` | `objects` | Empty        |
+//! | Upload session             | `u`    | `fg`/`fm` | `uploads` | `1` (unused) |
+//! | Upload session consumption | `c`    | `fg`/`fm` | `uploads` | `f` or `c`   |
+//!
+//! See [`EntryPayload`](crate::backend::common::registry::EntryPayload) for more detail
+//! on what each marker signifies.
+//!
+//! # Compare-and-Swap Version Fields
+//!
+//! Under [`ObjectRegistry`](crate::backend::common::registry::ObjectRegistry)'s
+//! Compare-and-Swap (CAS) protocol, all rows have two additional [`TimeBasedId`] columns
+//! which are used to make CAS operations safe and idempotent:
+//!
+//! | Version field  | Column | Changes when                                             |
+//! |----------------|--------|----------------------------------------------------------|
+//! | Generation     | `g`    | A row is completely replaced (e.g. upload or deletion)   |
+//! | Metageneration | `mg`   | Any mutation occurs (upload, deletion, expiry update...) |
+//!
+//! These cells share the same column family and cell timestamp as the row's other cells.
+//! Rows that are missing these columns were written against an older protocol.
 
 use std::fmt;
 use std::future::Future;
@@ -49,6 +77,7 @@ use tonic::Code;
 use tracing::Instrument;
 
 use crate::backend::common::gcp_auth::PrefetchingTokenProvider;
+use crate::backend::common::registry::{ConsumedBy, ObservedVersion, TimeBasedId, Version};
 use crate::backend::common::{
     self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, MetadataResponse,
     PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate, TieredWrite,
@@ -187,11 +216,24 @@ const COLUMN_PAYLOAD: &[u8] = b"p";
 const COLUMN_METADATA: &[u8] = b"m";
 /// Column that stores the redirect path for tombstone rows.
 const COLUMN_REDIRECT: &[u8] = b"r";
-/// Regex to match all non-payload columns (`m`, `r`) for metadata-only reads.
-const FILTER_META: &[u8] = b"^[mr]$";
+/// Regex to match all non-payload columns for metadata-only reads.
+const FILTER_META: &[u8] = b"^(?:m|r|g|mg|d|u|c)$";
 
 /// Column which marks the presence of an ongoing resumable upload.
 const COLUMN_UPLOAD: &[u8] = b"u";
+
+/// Column that stores a row's CAS `generation` as an 8-byte big-endian [`TimeBasedId`].
+const COLUMN_GENERATION: &[u8] = b"g";
+/// Column that stores a row's CAS `metageneration` as an 8-byte big-endian [`TimeBasedId`].
+const COLUMN_METAGENERATION: &[u8] = b"mg";
+/// Column which marks a deletion marker row. Its value is empty.
+const COLUMN_DELETION_MARKER: &[u8] = b"d";
+/// Column which marks a consumed upload session. Its value records how it was consumed.
+const COLUMN_CONSUMED: &[u8] = b"c";
+/// [`COLUMN_CONSUMED`] value for an upload session consumed by finalizing it.
+const CONSUMED_BY_FINALIZE: &[u8] = b"f";
+/// [`COLUMN_CONSUMED`] value for an upload session consumed by cancelling it.
+const CONSUMED_BY_CANCEL: &[u8] = b"c";
 
 /// Column family that uses timestamp-based garbage collection.
 ///
@@ -574,10 +616,11 @@ enum MutatePredicate {
     Exclude(v2::RowFilter),
 }
 
-/// Creates a row filter that reads all non-payload columns (`m`, `r`).
+/// Creates a row filter that reads all non-payload columns.
 ///
 /// Used by metadata-only reads to avoid fetching the (potentially large) payload column
-/// while still being able to detect both new- and legacy-format tombstones.
+/// while still being able to detect every kind of row, including both new- and legacy-format
+/// tombstones, and its CAS version.
 fn metadata_filter() -> v2::RowFilter {
     v2::RowFilter {
         filter: Some(v2::row_filter::Filter::ColumnQualifierRegexFilter(
@@ -711,13 +754,58 @@ enum RowData {
     },
 }
 
-impl RowData {
-    /// Parses a set of row cells into a [`RowData`].
+/// A row of any kind, parsed from its cells, with its CAS version.
+///
+/// [`HighVolumeBackend`] reads only use the [`RowContent::Data`] rows; the other kinds are
+/// written under the CAS protocol.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "read by the upcoming ObjectRegistry implementation"
+    )
+)]
+struct DecodedRow {
+    version: ObservedVersion,
+    content: RowContent,
+}
+
+/// The content of a [`DecodedRow`].
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "read by the upcoming ObjectRegistry implementation"
+    )
+)]
+enum RowContent {
+    /// An object or tombstone row.
+    ///
+    /// [`RowData`] is the type that the [`HighVolumeBackend`] trait implementation
+    /// understands so it is wrapped here. When the transition to `ObjectRegistry`
+    /// is complete, this variant can be flattened to cater to `ObjectRegistry` instead.
+    Data(RowData),
+    /// A deletion marker, which keeps the CAS version ratcheting upwards after a delete.
+    DeletionMarker { time_expires: Option<Timestamp> },
+    /// An ongoing resumable upload session.
+    UploadSessionMarker { time_expires: Option<Timestamp> },
+    /// A resumable upload session that was finalized or cancelled.
+    ConsumptionMarker {
+        consumed_by: ConsumedBy,
+        time_expires: Option<Timestamp>,
+    },
+}
+
+impl DecodedRow {
+    /// Parses a set of row cells into a [`DecodedRow`].
     ///
     /// New-format tombstones are identified by the presence of the `r` column.
     /// Legacy tombstones (written before the column migration) are identified by
     /// `is_redirect_tombstone: true` in the `m` column JSON; a
     /// `bigtable.legacy_tombstone_read` metric is emitted on each such read.
+    ///
+    /// Rows without `g` and `mg` cells read as [`ObservedVersion::Legacy`]. A row with only
+    /// one of them, or with a malformed one, is corrupt.
     fn from_cells(cells: Vec<RowCell>) -> Result<Self> {
         let mut metadata_opt: Option<Metadata> = None;
         let mut redirect_detected = false;
@@ -725,6 +813,11 @@ impl RowData {
         let mut expire_at = None;
         let mut expiry_micros = 0;
         let mut payload = Vec::new();
+        let mut generation = None;
+        let mut metageneration = None;
+        let mut deletion_marker = false;
+        let mut upload_marker = false;
+        let mut consumed_by = None;
 
         for cell in cells {
             // NB: All cells are written with the same timestamp; last write is safe.
@@ -761,28 +854,76 @@ impl RowData {
                         )?);
                     }
                 }
+                COLUMN_GENERATION => {
+                    generation = Some(decode_time_based_id(&cell.value)?);
+                }
+                COLUMN_METAGENERATION => {
+                    metageneration = Some(decode_time_based_id(&cell.value)?);
+                }
+                COLUMN_DELETION_MARKER => {
+                    deletion_marker = true;
+                }
+                COLUMN_UPLOAD => {
+                    upload_marker = true;
+                }
+                COLUMN_CONSUMED => {
+                    consumed_by = Some(decode_consumed_by(&cell.value)?);
+                }
                 _ => {}
             }
         }
 
-        Ok(if redirect_detected {
-            RowData::Tombstone {
+        let version = match (generation, metageneration) {
+            (None, None) => ObservedVersion::Legacy,
+            (Some(generation), Some(metageneration)) => ObservedVersion::V(Version {
+                generation,
+                metageneration,
+            }),
+            _ => {
+                return Err(Error::new(
+                    ErrorKind::CorruptData,
+                    "decoding Bigtable row version: generation and metageneration not paired",
+                ));
+            }
+        };
+
+        // NB: Every write clears the row first, so a row holds one kind and the order of
+        // these checks only matters for rows that are already corrupt.
+        let content = if deletion_marker {
+            RowContent::DeletionMarker {
+                time_expires: expire_at,
+            }
+        } else if let Some(consumed_by) = consumed_by {
+            RowContent::ConsumptionMarker {
+                consumed_by,
+                time_expires: expire_at,
+            }
+        } else if upload_marker {
+            RowContent::UploadSessionMarker {
+                time_expires: expire_at,
+            }
+        } else if redirect_detected {
+            RowContent::Data(RowData::Tombstone {
                 target: redirect_target,
                 time_expires: expire_at,
                 expiry_micros,
-            }
+            })
         } else {
             // Metadata may have been skipped by a payload-only internal read.
             let mut metadata = metadata_opt.unwrap_or_default();
             metadata.time_expires = expire_at;
-            RowData::Object {
+            RowContent::Data(RowData::Object {
                 metadata,
                 payload,
                 expiry_micros,
-            }
-        })
-    }
+            })
+        };
 
+        Ok(Self { version, content })
+    }
+}
+
+impl RowData {
     /// Returns the resolved expiration timestamp for this row, regardless of variant.
     fn time_expires(&self) -> Option<Timestamp> {
         match self {
@@ -796,6 +937,24 @@ impl RowData {
     /// Only applies to rows with an expiration deadline.
     fn expires_before(&self, time: Timestamp) -> bool {
         self.time_expires().is_some_and(|ts| ts < time)
+    }
+}
+
+/// Decodes a `g` or `mg` cell value, which must be exactly 8 bytes.
+fn decode_time_based_id(value: &[u8]) -> Result<TimeBasedId> {
+    TimeBasedId::from_be_bytes(value)
+        .ok_or_else(|| Error::new(ErrorKind::CorruptData, "decoding Bigtable row version"))
+}
+
+/// Decodes a `c` cell value into the operation that consumed the upload session.
+fn decode_consumed_by(value: &[u8]) -> Result<ConsumedBy> {
+    match value {
+        CONSUMED_BY_FINALIZE => Ok(ConsumedBy::Finalize),
+        CONSUMED_BY_CANCEL => Ok(ConsumedBy::Cancel),
+        _ => Err(Error::new(
+            ErrorKind::CorruptData,
+            "decoding Bigtable upload session consumption",
+        )),
     }
 }
 
@@ -864,9 +1023,9 @@ impl BigTableBackend {
         })
     }
 
-    /// Reads a single row by key, returning parsed row data.
+    /// Reads a single live object row by key, returning parsed row data.
     ///
-    /// Returns `None` if the row is absent or has expired.
+    /// Returns `None` if the row is absent, a marker row, or has expired.
     #[tracing::instrument(level = "debug", fields(action, result), skip_all)]
     async fn read_row(
         &self,
@@ -884,7 +1043,11 @@ impl BigTableBackend {
             return Ok(None);
         };
 
-        let row = RowData::from_cells(cells)?;
+        let RowContent::Data(row) = DecodedRow::from_cells(cells)?.content else {
+            span.record("result", "marker");
+            return Ok(None);
+        };
+
         Ok(if row.expires_before(access_time) {
             span.record("result", "expired");
             None
@@ -2945,6 +3108,249 @@ mod tests {
             .await?
             .unwrap();
         assert_eq!(&stream::read_to_vec(stream).await?, b"data");
+
+        Ok(())
+    }
+
+    // --- Section 7: CAS Versions and Markers ---
+
+    fn cell(family: &str, qualifier: &[u8], value: &[u8], timestamp_micros: i64) -> RowCell {
+        RowCell {
+            family_name: family.to_owned(),
+            qualifier: qualifier.to_vec(),
+            value: value.to_vec(),
+            timestamp_micros,
+            labels: vec![],
+        }
+    }
+
+    fn version(generation: u64, metageneration: u64) -> Version {
+        Version {
+            generation: TimeBasedId::from_u64(generation),
+            metageneration: TimeBasedId::from_u64(metageneration),
+        }
+    }
+
+    /// A row's cells as `(column, value)` pairs.
+    type Cells<'a> = [(&'a [u8], &'a [u8])];
+
+    /// Replaces the row at `path` with `cells` in `fg`, all expiring at `time_expires`.
+    async fn write_cells(
+        backend: &BigTableBackend,
+        path: &[u8],
+        time_expires: Timestamp,
+        cells: &Cells<'_>,
+    ) -> Result<()> {
+        let timestamp_micros = time_expires.as_micros() as i64;
+        let mut mutations = vec![delete_row_mutation()];
+        mutations.extend(cells.iter().map(|(qualifier, value)| {
+            mutation(mutation::Mutation::SetCell(mutation::SetCell {
+                family_name: FAMILY_GC.to_owned(),
+                column_qualifier: qualifier.to_vec(),
+                timestamp_micros,
+                value: value.to_vec(),
+            }))
+        }));
+        backend
+            .mutate(path.to_vec(), mutations, "test-setup")
+            .await?;
+        Ok(())
+    }
+
+    #[test]
+    fn decodes_row_versions() {
+        let decode = |cells| DecodedRow::from_cells(cells).unwrap().version;
+
+        // Rows without `g` and `mg` were written before the CAS protocol.
+        let legacy = decode(vec![cell(FAMILY_MANUAL, COLUMN_PAYLOAD, b"data", -1)]);
+        assert!(matches!(legacy, ObservedVersion::Legacy));
+
+        let versioned = decode(vec![
+            cell(FAMILY_MANUAL, COLUMN_PAYLOAD, b"data", -1),
+            cell(FAMILY_MANUAL, COLUMN_GENERATION, &10u64.to_be_bytes(), -1),
+            cell(
+                FAMILY_MANUAL,
+                COLUMN_METAGENERATION,
+                &11u64.to_be_bytes(),
+                -1,
+            ),
+        ]);
+        assert!(matches!(versioned, ObservedVersion::V(v) if v == version(10, 11)));
+    }
+
+    #[test]
+    fn rejects_unpaired_or_malformed_versions() {
+        for cells in [
+            vec![cell(
+                FAMILY_MANUAL,
+                COLUMN_GENERATION,
+                &10u64.to_be_bytes(),
+                -1,
+            )],
+            vec![cell(
+                FAMILY_MANUAL,
+                COLUMN_METAGENERATION,
+                &11u64.to_be_bytes(),
+                -1,
+            )],
+            vec![
+                cell(FAMILY_MANUAL, COLUMN_GENERATION, b"short", -1),
+                cell(
+                    FAMILY_MANUAL,
+                    COLUMN_METAGENERATION,
+                    &11u64.to_be_bytes(),
+                    -1,
+                ),
+            ],
+        ] {
+            let error = DecodedRow::from_cells(cells).err().expect("a corrupt row");
+            assert_eq!(error.kind(), ErrorKind::CorruptData);
+        }
+    }
+
+    #[test]
+    fn decodes_marker_rows() {
+        let time_expires = Timestamp::from_unix_secs(1_700_000_000).unwrap();
+        let micros = time_expires.as_micros() as i64;
+        let decode = |family: &str, column: &[u8], value: &[u8]| {
+            DecodedRow::from_cells(vec![cell(family, column, value, micros)])
+                .unwrap()
+                .content
+        };
+
+        assert!(matches!(
+            decode(FAMILY_GC, COLUMN_DELETION_MARKER, b""),
+            RowContent::DeletionMarker { time_expires: t } if t == Some(time_expires)
+        ));
+        assert!(matches!(
+            decode(FAMILY_MANUAL, COLUMN_DELETION_MARKER, b""),
+            RowContent::DeletionMarker { time_expires: None }
+        ));
+        assert!(matches!(
+            decode(FAMILY_GC, COLUMN_UPLOAD, &[1]),
+            RowContent::UploadSessionMarker { time_expires: t } if t == Some(time_expires)
+        ));
+        assert!(matches!(
+            decode(FAMILY_GC, COLUMN_CONSUMED, CONSUMED_BY_FINALIZE),
+            RowContent::ConsumptionMarker {
+                consumed_by: ConsumedBy::Finalize,
+                time_expires: t,
+            } if t == Some(time_expires)
+        ));
+        assert!(matches!(
+            decode(FAMILY_GC, COLUMN_CONSUMED, CONSUMED_BY_CANCEL),
+            RowContent::ConsumptionMarker {
+                consumed_by: ConsumedBy::Cancel,
+                time_expires: t,
+            } if t == Some(time_expires)
+        ));
+
+        let unknown = vec![cell(FAMILY_GC, COLUMN_CONSUMED, b"x", micros)];
+        let error = DecodedRow::from_cells(unknown)
+            .err()
+            .expect("a corrupt row");
+        assert_eq!(error.kind(), ErrorKind::CorruptData);
+    }
+
+    /// Metadata-only reads include the CAS version and every kind of row, but not the payload.
+    #[tokio::test]
+    async fn test_metadata_reads_include_versions_and_markers() -> Result<()> {
+        let backend = create_test_backend().await?;
+        let time_expires = Timestamp::now() + Duration::from_mins(10);
+        let generation = 10u64.to_be_bytes();
+        let metageneration = 11u64.to_be_bytes();
+        let metadata = serde_json::to_vec(&Metadata::default())?;
+
+        let id = make_id();
+        let object_path = id.as_storage_path().to_string().into_bytes();
+        let upload_path = id.as_upload_path().to_string().into_bytes();
+        let rows: [(&[u8], &Cells<'_>); 5] = [
+            (
+                &object_path,
+                &[(COLUMN_METADATA, &metadata), (COLUMN_PAYLOAD, b"data")],
+            ),
+            (&object_path, &[(COLUMN_REDIRECT, b"target")]),
+            (&object_path, &[(COLUMN_DELETION_MARKER, b"")]),
+            (&upload_path, &[(COLUMN_UPLOAD, &[1])]),
+            (&upload_path, &[(COLUMN_CONSUMED, CONSUMED_BY_CANCEL)]),
+        ];
+
+        for (path, content) in rows {
+            let mut cells = content.to_vec();
+            cells.extend([
+                (COLUMN_GENERATION, generation.as_slice()),
+                (COLUMN_METAGENERATION, metageneration.as_slice()),
+            ]);
+            write_cells(&backend, path, time_expires, &cells).await?;
+
+            let cells = backend
+                .read_row_once(path, Some(&metadata_filter()), "test-verify")
+                .await?
+                .expect("the row exists");
+            let row = DecodedRow::from_cells(cells)?;
+
+            let (column, _) = content[0];
+            assert!(
+                matches!(row.version, ObservedVersion::V(v) if v == version(10, 11)),
+                "version of the {column:?} row"
+            );
+            let decoded_column = match row.content {
+                RowContent::Data(RowData::Object { payload, .. }) => {
+                    assert!(payload.is_empty(), "metadata reads skip the payload");
+                    COLUMN_METADATA
+                }
+                RowContent::Data(RowData::Tombstone { .. }) => COLUMN_REDIRECT,
+                RowContent::DeletionMarker { .. } => COLUMN_DELETION_MARKER,
+                RowContent::UploadSessionMarker { .. } => COLUMN_UPLOAD,
+                RowContent::ConsumptionMarker { .. } => COLUMN_CONSUMED,
+            };
+            assert_eq!(decoded_column, column);
+        }
+
+        Ok(())
+    }
+
+    /// Deletion markers read as absent, and writes replace them.
+    #[tokio::test]
+    async fn test_deletion_marker_reads_as_not_found() -> Result<()> {
+        let backend = create_test_backend().await?;
+        let now = Timestamp::now();
+        let id = make_id();
+        let path = id.as_storage_path().to_string().into_bytes();
+        write_cells(
+            &backend,
+            &path,
+            now + Duration::from_mins(10),
+            &[
+                (COLUMN_DELETION_MARKER, b""),
+                (COLUMN_GENERATION, &10u64.to_be_bytes()),
+                (COLUMN_METAGENERATION, &11u64.to_be_bytes()),
+            ],
+        )
+        .await?;
+
+        assert!(matches!(
+            backend.get_tiered_object(&id, now, None).await?,
+            TieredGet::NotFound
+        ));
+        assert!(matches!(
+            backend.get_tiered_metadata(&id, now).await?,
+            TieredMetadata::NotFound
+        ));
+        let update = ExpiryUpdate::from(ExpiryTarget::At(now + Duration::from_hours(1)));
+        assert_eq!(
+            backend.set_expiry(&id, update, now).await?,
+            SetExpiryResponse::NotFound
+        );
+
+        let written = backend
+            .put_non_tombstone(&id, &Metadata::default(), Bytes::from_static(b"data"), now)
+            .await?;
+        assert_eq!(written, None);
+        assert!(matches!(
+            backend.get_tiered_object(&id, now, None).await?,
+            TieredGet::Object(..)
+        ));
 
         Ok(())
     }
