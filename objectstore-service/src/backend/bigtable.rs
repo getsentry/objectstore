@@ -875,25 +875,10 @@ impl BigTableBackend {
         access_time: Timestamp,
         filter: Option<v2::RowFilter>,
     ) -> Result<Option<RowData>> {
-        let request = v2::ReadRowsRequest {
-            table_name: self.table_path.clone(),
-            rows: Some(v2::RowSet {
-                row_keys: vec![path.to_owned()],
-                row_ranges: vec![],
-            }),
-            filter,
-            rows_limit: 1,
-            ..Default::default()
-        };
-
-        let response = retry(action, || async {
-            self.bigtable.client().read_rows(request.clone()).await
-        })
-        .await?;
-        debug_assert!(response.len() <= 1, "Expected at most one row");
+        let cells = retry(action, || self.read_row_once(path, filter.as_ref(), action)).await?;
 
         let span = tracing::Span::current();
-        let Some((_, cells)) = response.into_iter().next() else {
+        let Some(cells) = cells else {
             objectstore_log::debug!("Object not found");
             span.record("result", "miss");
             return Ok(None);
@@ -923,8 +908,10 @@ impl BigTableBackend {
             ..Default::default()
         };
 
-        let response = retry(action, || async {
-            self.bigtable.client().mutate_row(request.clone()).await
+        let response = retry(action, || {
+            bigtable_span(action, async {
+                self.bigtable.client().mutate_row(request.clone()).await
+            })
         })
         .await?;
 
@@ -953,28 +940,68 @@ impl BigTableBackend {
         mutations: impl Into<Vec<v2::Mutation>>,
         context: &'static str,
     ) -> Result<bool> {
+        let mutations = mutations.into();
+        retry(context, || {
+            self.check_and_mutate_once(&row_key, &predicate, &mutations, context)
+        })
+        .await
+    }
+
+    /// Reads a single row by key in one attempt, returning its raw cells.
+    ///
+    /// Returns `None` if the row is absent or `filter` matches none of its cells. Does not
+    /// retry and does not check expiration.
+    async fn read_row_once(
+        &self,
+        path: &[u8],
+        filter: Option<&v2::RowFilter>,
+        action: &'static str,
+    ) -> Result<Option<Vec<RowCell>>, BigTableError> {
+        let request = v2::ReadRowsRequest {
+            table_name: self.table_path.clone(),
+            rows: Some(v2::RowSet {
+                row_keys: vec![path.to_owned()],
+                row_ranges: vec![],
+            }),
+            filter: filter.cloned(),
+            rows_limit: 1,
+            ..Default::default()
+        };
+
+        let mut client = self.bigtable.client();
+        let response = bigtable_span(action, client.read_rows(request)).await?;
+        debug_assert!(response.len() <= 1, "Expected at most one row");
+
+        Ok(response.into_iter().next().map(|(_, cells)| cells))
+    }
+
+    /// Executes a `CheckAndMutateRow` request in one attempt.
+    ///
+    /// Returns `true` if `predicate` allowed `mutations` to run.
+    async fn check_and_mutate_once(
+        &self,
+        row_key: &[u8],
+        predicate: &MutatePredicate,
+        mutations: &[v2::Mutation],
+        action: &'static str,
+    ) -> Result<bool, BigTableError> {
         let (filter, true_mutations, false_mutations, success_on_match) = match predicate {
-            MutatePredicate::Include(f) => (f, mutations.into(), vec![], true),
-            MutatePredicate::Exclude(f) => (f, vec![], mutations.into(), false),
+            MutatePredicate::Include(f) => (f, mutations.to_vec(), vec![], true),
+            MutatePredicate::Exclude(f) => (f, vec![], mutations.to_vec(), false),
         };
 
         let request = v2::CheckAndMutateRowRequest {
             table_name: self.table_path.clone(),
-            row_key,
-            predicate_filter: Some(filter),
+            row_key: row_key.to_owned(),
+            predicate_filter: Some(filter.clone()),
             true_mutations,
             false_mutations,
             ..Default::default()
         };
 
-        let future = retry(context, || async {
-            self.bigtable
-                .client()
-                .check_and_mutate_row(request.clone())
-                .await
-        });
-
-        Ok(future.await?.predicate_matched == success_on_match)
+        let mut client = self.bigtable.client();
+        let response = bigtable_span(action, client.check_and_mutate_row(request)).await?;
+        Ok(response.predicate_matched == success_on_match)
     }
 }
 
@@ -1100,21 +1127,13 @@ impl HighVolumeBackend for BigTableBackend {
     }
 
     async fn has_upload_marker(&self, revision: &ObjectId, access_time: Timestamp) -> Result<bool> {
-        let request = v2::ReadRowsRequest {
-            table_name: self.table_path.clone(),
-            rows: Some(v2::RowSet {
-                row_keys: vec![revision.as_upload_path().to_string().into_bytes()],
-                row_ranges: vec![],
-            }),
-            filter: Some(live_row_filter(column_filter(COLUMN_UPLOAD), access_time)),
-            rows_limit: 1,
-            ..Default::default()
-        };
-        let rows = retry("has_upload_marker", || async {
-            self.bigtable.client().read_rows(request.clone()).await
+        let path = revision.as_upload_path().to_string().into_bytes();
+        let filter = live_row_filter(column_filter(COLUMN_UPLOAD), access_time);
+        let row = retry("has_upload_marker", || {
+            self.read_row_once(&path, Some(&filter), "has_upload_marker")
         })
         .await?;
-        Ok(!rows.is_empty())
+        Ok(row.is_some())
     }
 
     async fn delete_upload_marker(
@@ -1537,6 +1556,33 @@ impl HighVolumeBackend for BigTableBackend {
     }
 }
 
+/// Runs a single Bigtable RPC in a `bigtable.request` span that records its gRPC status.
+async fn bigtable_span<T>(
+    action: &'static str,
+    rpc: impl Future<Output = Result<T, BigTableError>>,
+) -> Result<T, BigTableError> {
+    let attempt_span = tracing::debug_span!(
+        "bigtable.request",
+        action,
+        grpc.status = tracing::field::Empty,
+    );
+    let attempt = async {
+        let result = rpc.await;
+        let span = tracing::Span::current();
+        match &result {
+            Ok(_) => span.record("grpc.status", "ok"),
+            Err(BigTableError::RpcError(status)) => {
+                span.record("grpc.status", tracing::field::debug(status.code()))
+            }
+            // Non-RPC error; the error event carries the details.
+            Err(_) => &span,
+        };
+        result
+    };
+
+    attempt.instrument(attempt_span).await
+}
+
 /// Retries a BigTable RPC on transient errors.
 async fn retry<T, F>(context: &'static str, f: impl Fn() -> F) -> Result<T>
 where
@@ -1545,26 +1591,7 @@ where
     let mut retry_count = 0usize;
 
     loop {
-        let attempt_span = tracing::debug_span!(
-            "bigtable.request",
-            action = context,
-            grpc.status = tracing::field::Empty,
-        );
-        let attempt = async {
-            let result = f().await;
-            let span = tracing::Span::current();
-            match &result {
-                Ok(_) => span.record("grpc.status", "ok"),
-                Err(BigTableError::RpcError(status)) => {
-                    span.record("grpc.status", tracing::field::debug(status.code()))
-                }
-                // Non-RPC error; the error event carries the details.
-                Err(_) => &span,
-            };
-            result
-        };
-
-        match attempt.instrument(attempt_span).await {
+        match f().await {
             Ok(res) => return Ok(res),
             Err(e) if retry_count >= REQUEST_RETRY_COUNT || !is_retryable(&e) => {
                 objectstore_metrics::count!("bigtable.failures", action = context);
