@@ -43,14 +43,12 @@
 //! | Upload session             | `u`    | `fg`/`fm` | `uploads` | `1` (unused) |
 //! | Upload session consumption | `c`    | `fg`/`fm` | `uploads` | `f` or `c`   |
 //!
-//! See [`EntryPayload`](crate::backend::common::registry::EntryPayload) for more detail
-//! on what each marker signifies.
+//! See [`EntryPayload`] for more detail on what each marker signifies.
 //!
 //! # Compare-and-Swap Version Fields
 //!
-//! Under [`ObjectRegistry`](crate::backend::common::registry::ObjectRegistry)'s
-//! Compare-and-Swap (CAS) protocol, all rows have two additional [`TimeBasedId`] columns
-//! which are used to make CAS operations safe and idempotent:
+//! Under [`ObjectRegistry`]'s Compare-and-Swap (CAS) protocol, all rows have two additional
+//! [`TimeBasedId`] columns which are used to make CAS operations safe and idempotent:
 //!
 //! | Version field  | Column | Changes when                                             |
 //! |----------------|--------|----------------------------------------------------------|
@@ -60,6 +58,7 @@
 //! These cells share the same column family and cell timestamp as the row's other cells.
 //! Rows that are missing these columns were written against an older protocol.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -77,7 +76,11 @@ use tonic::Code;
 use tracing::Instrument;
 
 use crate::backend::common::gcp_auth::PrefetchingTokenProvider;
-use crate::backend::common::registry::{ConsumedBy, ObservedVersion, TimeBasedId, Version};
+use crate::backend::common::registry::{
+    ConsumedBy, Entry, EntryPayload, MetaRead, ObjectEntry, ObjectRead, ObjectRegistry,
+    ObservedVersion, OperationResult, Patch, RegistryError, RegistryErrorKind, RegistryKey,
+    RegistryRead, RegistryResult, TimeBasedId, Update, Version, WriteEntry,
+};
 use crate::backend::common::{
     self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, MetadataResponse,
     PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate, TieredWrite,
@@ -350,14 +353,16 @@ fn live_row_filter(inner: v2::RowFilter, now: Timestamp) -> v2::RowFilter {
 /// After legacy tombstones expire naturally this simplifies to just
 /// `column_filter(COLUMN_REDIRECT)`.
 fn tombstone_filter(access_time: Timestamp) -> v2::RowFilter {
-    let filter = v2::RowFilter {
-        filter: Some(v2::row_filter::Filter::Interleave(
-            v2::row_filter::Interleave {
-                filters: vec![column_filter(COLUMN_REDIRECT), legacy_tombstone_filter()],
-            },
-        )),
-    };
-    live_row_filter(filter, access_time)
+    live_row_filter(redirect_filter(), access_time)
+}
+
+/// Builds a raw row filter that matches any tombstone row, new- or legacy-format, whether
+/// or not it has expired.
+fn redirect_filter() -> v2::RowFilter {
+    interleave_filter(vec![
+        column_filter(COLUMN_REDIRECT),
+        legacy_tombstone_filter(),
+    ])
 }
 
 /// Returns a [`MutatePredicate`] that matches any live tombstone row.
@@ -616,6 +621,162 @@ enum MutatePredicate {
     Exclude(v2::RowFilter),
 }
 
+/// Creates a `Condition` filter: `true_filter` applies to rows where `predicate` matches
+/// any cell, and `false_filter` to the rest.
+fn condition_filter(
+    predicate: v2::RowFilter,
+    true_filter: v2::RowFilter,
+    false_filter: v2::RowFilter,
+) -> v2::RowFilter {
+    v2::RowFilter {
+        filter: Some(v2::row_filter::Filter::Condition(Box::new(
+            v2::row_filter::Condition {
+                predicate_filter: Some(Box::new(predicate)),
+                true_filter: Some(Box::new(true_filter)),
+                false_filter: Some(Box::new(false_filter)),
+            },
+        ))),
+    }
+}
+
+/// Creates a filter that yields the cells matched by any of `filters`.
+fn interleave_filter(filters: Vec<v2::RowFilter>) -> v2::RowFilter {
+    v2::RowFilter {
+        filter: Some(v2::row_filter::Filter::Interleave(
+            v2::row_filter::Interleave { filters },
+        )),
+    }
+}
+
+fn block_all_filter() -> v2::RowFilter {
+    v2::RowFilter {
+        filter: Some(v2::row_filter::Filter::BlockAllFilter(true)),
+    }
+}
+
+fn pass_all_filter() -> v2::RowFilter {
+    v2::RowFilter {
+        filter: Some(v2::row_filter::Filter::PassAllFilter(true)),
+    }
+}
+
+/// Matches `column`'s version cell when `values` matches its value.
+///
+/// Version cells hold big-endian [`TimeBasedId`]s, so byte-wise value ranges compare them
+/// numerically. See [`equal_to`], [`not_equal_to`], and [`at_least`].
+fn version_filter(column: &[u8], values: v2::RowFilter) -> v2::RowFilter {
+    v2::RowFilter {
+        filter: Some(v2::row_filter::Filter::Chain(v2::row_filter::Chain {
+            filters: vec![column_filter(column), values],
+        })),
+    }
+}
+
+/// Matches cell values between `start` and `end`. An unset bound leaves that side open.
+fn value_range_filter(
+    start: Option<v2::value_range::StartValue>,
+    end: Option<v2::value_range::EndValue>,
+) -> v2::RowFilter {
+    v2::RowFilter {
+        filter: Some(v2::row_filter::Filter::ValueRangeFilter(v2::ValueRange {
+            start_value: start,
+            end_value: end,
+        })),
+    }
+}
+
+/// Matches cell values equal to `id`.
+fn equal_to(id: TimeBasedId) -> v2::RowFilter {
+    use v2::value_range::{EndValue, StartValue};
+    let bytes = id.to_be_bytes().to_vec();
+    value_range_filter(
+        Some(StartValue::StartValueClosed(bytes.clone())),
+        Some(EndValue::EndValueClosed(bytes)),
+    )
+}
+
+/// Matches cell values other than `id`.
+fn not_equal_to(id: TimeBasedId) -> v2::RowFilter {
+    use v2::value_range::{EndValue, StartValue};
+    let bytes = id.to_be_bytes().to_vec();
+    interleave_filter(vec![
+        value_range_filter(None, Some(EndValue::EndValueOpen(bytes.clone()))),
+        value_range_filter(Some(StartValue::StartValueOpen(bytes)), None),
+    ])
+}
+
+/// Matches cell values greater than or equal to `id`.
+fn at_least(id: TimeBasedId) -> v2::RowFilter {
+    use v2::value_range::StartValue;
+    value_range_filter(
+        Some(StartValue::StartValueClosed(id.to_be_bytes().to_vec())),
+        None,
+    )
+}
+
+/// Returns the [`MutatePredicate`] for [`ObjectRegistry::compare_and_write`].
+///
+/// The write is rejected when the row holds a `generation` other than `observed` and a
+/// `metageneration` other than the write's own. Absent rows and rows without CAS columns
+/// hold neither, so the write applies to them.
+fn compare_and_write_predicate(observed: TimeBasedId, write: &Version) -> MutatePredicate {
+    // Because this is an `Exclude` filter, the inner condition should block when the
+    // operation should be accepted and pass when it shouldn't be accepted.
+    MutatePredicate::Exclude(condition_filter(
+        // If the stored metageneration matches our new one...
+        version_filter(COLUMN_METAGENERATION, equal_to(write.metageneration)),
+        // Block, because we don't want to exclude the row.
+        block_all_filter(),
+        // Otherwise, pass rows whose stored generation doesn't match our observed value
+        // because we want to exclude them.
+        version_filter(COLUMN_GENERATION, not_equal_to(observed)),
+    ))
+}
+
+/// Returns the [`MutatePredicate`] for [`ObjectRegistry::compare_and_update`].
+///
+/// The update applies to a row whose `metageneration` is `observed` or the update's own,
+/// and to any existing row without CAS columns. An absent row yields no cells, so the
+/// update is rejected.
+fn compare_and_update_predicate(observed: TimeBasedId, update: &Version) -> MutatePredicate {
+    // Because this is an `Include` filter, the inner condition should pass when the
+    // operation should be accepted and block when it shouldn't be accepted. Non-existent
+    // rows will never be matched by `Include` so a new row won't be created.
+    MutatePredicate::Include(condition_filter(
+        // If it has a metadata column...
+        column_filter(COLUMN_METAGENERATION),
+        // Pass if its value equals one of our accepted values.
+        version_filter(
+            COLUMN_METAGENERATION,
+            interleave_filter(vec![equal_to(observed), equal_to(update.metageneration)]),
+        ),
+        // Otherwise, it's a legacy row. Pass.
+        pass_all_filter(),
+    ))
+}
+
+/// Returns the [`MutatePredicate`] for [`ObjectRegistry::blind_compare_and_write`].
+///
+/// The write is rejected when the row holds a `metageneration` other than the write's own
+/// and either is a tombstone (in any format) or holds a `generation` at least as high as
+/// the write's. Absent rows and other rows without CAS columns accept the write.
+fn blind_compare_and_write_predicate(write: &Version) -> MutatePredicate {
+    // Because this is an `Exclude` filter, the inner condition should block when the
+    // operation should be accepted and pass when it shouldn't be accepted.
+    MutatePredicate::Exclude(condition_filter(
+        // If the stored metageneration matches our new one...
+        version_filter(COLUMN_METAGENERATION, equal_to(write.metageneration)),
+        // Block, because we don't want to exclude the row.
+        block_all_filter(),
+        // Otherwise, pass redirects or rows with too large a generation because we want
+        // to exclude them.
+        interleave_filter(vec![
+            redirect_filter(),
+            version_filter(COLUMN_GENERATION, at_least(write.generation)),
+        ]),
+    ))
+}
+
 /// Creates a row filter that reads all non-payload columns.
 ///
 /// Used by metadata-only reads to avoid fetching the (potentially large) payload column
@@ -721,6 +882,100 @@ fn tombstone_mutations(tombstone: &Tombstone) -> [v2::Mutation; 2] {
     ]
 }
 
+/// Returns the column family and cell timestamp for a row expiring at `time_expires`.
+///
+/// Rows with a deadline go in the GC family, timestamped with the deadline. Rows without one
+/// go in the manual family with a server-assigned timestamp, like [`object_mutations`] and
+/// [`tombstone_mutations`] do.
+fn expiry_cell(time_expires: Option<Timestamp>) -> (&'static str, i64) {
+    match time_expires {
+        None => (FAMILY_MANUAL, -1),
+        Some(deadline) => (FAMILY_GC, deadline.as_micros() as i64),
+    }
+}
+
+/// Creates a `SetCell` mutation wrapped in the outer [`v2::Mutation`] envelope.
+fn set_cell_mutation(
+    family: &str,
+    timestamp_micros: i64,
+    column: &[u8],
+    value: Vec<u8>,
+) -> v2::Mutation {
+    mutation(mutation::Mutation::SetCell(mutation::SetCell {
+        family_name: family.to_owned(),
+        column_qualifier: column.to_vec(),
+        timestamp_micros,
+        value,
+    }))
+}
+
+/// Builds the mutations that replace a row with `payload`, expiring at `expiry`, without
+/// CAS version cells.
+///
+/// Inline metadata takes `expiry` as its `time_expires` and the payload's length as its
+/// `size`, as described on [`EntryPayload::Inline`].
+fn payload_mutations(
+    path: &[u8],
+    expiry: Option<Timestamp>,
+    payload: &EntryPayload<Bytes>,
+) -> Result<Vec<v2::Mutation>> {
+    let (family, timestamp_micros) = expiry_cell(expiry);
+    let marker = |column: &[u8], value: &[u8]| {
+        vec![
+            delete_row_mutation(),
+            set_cell_mutation(family, timestamp_micros, column, value.to_vec()),
+        ]
+    };
+
+    Ok(match payload {
+        EntryPayload::Inline(metadata, bytes) => {
+            let metadata = Metadata {
+                time_expires: expiry,
+                ..metadata.clone()
+            };
+            let (mutations, _) = object_mutations(path, metadata, bytes.to_vec())?;
+            mutations.into()
+        }
+        EntryPayload::Redirect(target) => tombstone_mutations(&Tombstone {
+            target: target.clone(),
+            time_expires: expiry,
+        })
+        .into(),
+        EntryPayload::DeletionMarker => marker(COLUMN_DELETION_MARKER, b""),
+        EntryPayload::UploadSessionMarker => marker(COLUMN_UPLOAD, &[1]),
+        EntryPayload::UploadSessionConsumptionMarker(consumed_by) => {
+            marker(COLUMN_CONSUMED, encode_consumed_by(*consumed_by))
+        }
+    })
+}
+
+/// Builds the mutations that replace a row with `payload`, expiring at `expiry` and stamped
+/// with `version`.
+fn entry_mutations(
+    path: &[u8],
+    expiry: Option<Timestamp>,
+    version: &Version,
+    payload: &EntryPayload<Bytes>,
+) -> Result<Vec<v2::Mutation>> {
+    let (family, timestamp_micros) = expiry_cell(expiry);
+    let mut mutations = payload_mutations(path, expiry, payload)?;
+    mutations.extend([
+        set_cell_mutation(
+            family,
+            timestamp_micros,
+            COLUMN_GENERATION,
+            version.generation.to_be_bytes().to_vec(),
+        ),
+        set_cell_mutation(
+            family,
+            timestamp_micros,
+            COLUMN_METAGENERATION,
+            version.metageneration.to_be_bytes().to_vec(),
+        ),
+    ]);
+    Ok(mutations)
+}
+
 /// Subset of [`Metadata`] that indicates a row is a tombstone instead of a real object.
 ///
 /// Used to construct [`RowData`].
@@ -758,26 +1013,12 @@ enum RowData {
 ///
 /// [`HighVolumeBackend`] reads only use the [`RowContent::Data`] rows; the other kinds are
 /// written under the CAS protocol.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read by the upcoming ObjectRegistry implementation"
-    )
-)]
 struct DecodedRow {
     version: ObservedVersion,
     content: RowContent,
 }
 
 /// The content of a [`DecodedRow`].
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read by the upcoming ObjectRegistry implementation"
-    )
-)]
 enum RowContent {
     /// An object or tombstone row.
     ///
@@ -921,6 +1162,52 @@ impl DecodedRow {
 
         Ok(Self { version, content })
     }
+
+    /// Converts this row, stored under the key of `id`, into a registry entry.
+    ///
+    /// `inline` converts an inline payload, so metadata-only reads can drop it. Legacy
+    /// tombstones whose redirect is empty resolve to `id` itself.
+    fn into_entry<P>(
+        self,
+        id: &ObjectId,
+        inline: impl FnOnce(Vec<u8>) -> P,
+    ) -> Result<Entry<ObservedVersion, P>> {
+        let (expiry, payload) = match self.content {
+            RowContent::Data(RowData::Object {
+                metadata, payload, ..
+            }) => (
+                metadata.time_expires,
+                EntryPayload::Inline(metadata, inline(payload)),
+            ),
+            RowContent::Data(RowData::Tombstone {
+                target,
+                time_expires,
+                ..
+            }) => (
+                time_expires,
+                EntryPayload::Redirect(parse_redirect_target(&target, id)?),
+            ),
+            RowContent::DeletionMarker { time_expires } => {
+                (time_expires, EntryPayload::DeletionMarker)
+            }
+            RowContent::UploadSessionMarker { time_expires } => {
+                (time_expires, EntryPayload::UploadSessionMarker)
+            }
+            RowContent::ConsumptionMarker {
+                consumed_by,
+                time_expires,
+            } => (
+                time_expires,
+                EntryPayload::UploadSessionConsumptionMarker(consumed_by),
+            ),
+        };
+
+        Ok(Entry {
+            expiry,
+            version: self.version,
+            payload,
+        })
+    }
 }
 
 impl RowData {
@@ -955,6 +1242,14 @@ fn decode_consumed_by(value: &[u8]) -> Result<ConsumedBy> {
             ErrorKind::CorruptData,
             "decoding Bigtable upload session consumption",
         )),
+    }
+}
+
+/// Encodes the operation that consumed an upload session as a `c` cell value.
+fn encode_consumed_by(consumed_by: ConsumedBy) -> &'static [u8] {
+    match consumed_by {
+        ConsumedBy::Finalize => CONSUMED_BY_FINALIZE,
+        ConsumedBy::Cancel => CONSUMED_BY_CANCEL,
     }
 }
 
@@ -1717,6 +2012,251 @@ impl HighVolumeBackend for BigTableBackend {
 
         Ok(written)
     }
+}
+
+/// [`ObjectRegistry`] backed by Bigtable.
+///
+/// Stores entries in the row format described in the [module docs](self) so it reads and
+/// writes the same rows as [`BigTableBackend`]'s [`HighVolumeBackend`] implementation. Rows
+/// that `HighVolumeBackend` wrote have no CAS columns and read as
+/// [`ObservedVersion::Legacy`].
+///
+/// Wraps [`BigTableBackend`] as `ObjectRegistry` and `HighVolumeBackend` have colliding
+/// method names. When the move to `ObjectRegistry` is complete, the type will be
+/// flattened.
+#[derive(Debug)]
+pub struct BigtableRegistry {
+    backend: BigTableBackend,
+}
+
+impl BigtableRegistry {
+    /// Creates a registry that stores its entries through `backend`.
+    pub fn new(backend: BigTableBackend) -> Self {
+        Self { backend }
+    }
+
+    /// Reads the entry at `key`, keeping only the cells that `filter` matches.
+    ///
+    /// `inline` converts an inline payload; see [`DecodedRow::into_entry`].
+    async fn read<P>(
+        &self,
+        key: &RegistryKey,
+        filter: Option<&v2::RowFilter>,
+        action: &'static str,
+        inline: impl FnOnce(Vec<u8>) -> P,
+    ) -> RegistryResult<RegistryRead<P>> {
+        let path = key.as_storage_path().to_string().into_bytes();
+        let cells = self
+            .backend
+            .read_row_once(&path, filter, action)
+            .await
+            .map_err(|error| read_error(error, action))?;
+        let Some(cells) = cells else {
+            return Ok(RegistryRead::NotFound);
+        };
+
+        let entry = DecodedRow::from_cells(cells)
+            .and_then(|row| row.into_entry(key.id(), inline))
+            .map_err(corrupt_row_error)?;
+        Ok(RegistryRead::Exists(entry))
+    }
+
+    /// Replaces the row at `key` with `write` if `predicate` allows it, reporting the write
+    /// to the change stream.
+    async fn write_if(
+        &self,
+        key: &RegistryKey,
+        predicate: MutatePredicate,
+        write: &WriteEntry,
+        action: &'static str,
+    ) -> RegistryResult<OperationResult> {
+        let path = key.as_storage_path().to_string().into_bytes();
+        let mutations = entry_mutations(&path, write.expiry, &write.version, &write.payload)
+            .map_err(corrupt_row_error)?;
+        let order = RecordOrder::Versioned(write.version);
+
+        self.backend
+            .change_stream
+            .begin_write(key.as_storage_path(), order, write.expiry)
+            .await?;
+        let applied = self
+            .backend
+            .check_and_mutate_once(&path, &predicate, &mutations, action)
+            .await
+            .map_err(|error| mutation_error(error, action))?;
+        if applied {
+            self.backend
+                .change_stream
+                .commit_write(
+                    key.as_storage_path(),
+                    order,
+                    row_size(&path, &mutations),
+                    write.expiry,
+                )
+                .await;
+        }
+
+        Ok(OperationResult::applied_if(applied))
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectRegistry for BigtableRegistry {
+    async fn get_entry(&self, key: &RegistryKey) -> RegistryResult<MetaRead> {
+        self.read(key, Some(&metadata_filter()), "get_entry", |_| ())
+            .await
+    }
+
+    async fn get_entry_with_payload(&self, key: &RegistryKey) -> RegistryResult<ObjectRead> {
+        let mut read = self
+            .read(key, None, "get_entry_with_payload", Bytes::from)
+            .await?;
+        // Rows written before sizes were recorded get one from the payload.
+        if let RegistryRead::Exists(Entry {
+            payload: EntryPayload::Inline(metadata, payload),
+            ..
+        }) = &mut read
+        {
+            metadata.size.get_or_insert(payload.len());
+        }
+        Ok(read)
+    }
+
+    async fn compare_and_write(
+        &self,
+        key: &RegistryKey,
+        observed: &MetaRead,
+        write: &WriteEntry,
+    ) -> RegistryResult<OperationResult> {
+        let observed_generation = match observed {
+            RegistryRead::Exists(Entry {
+                version: ObservedVersion::V(version),
+                ..
+            }) => version.generation,
+            _ => TimeBasedId::ZERO,
+        };
+        let predicate = compare_and_write_predicate(observed_generation, &write.version);
+        self.write_if(key, predicate, write, "compare_and_write")
+            .await
+    }
+
+    async fn compare_and_update(
+        &self,
+        key: &RegistryKey,
+        observed: &ObjectEntry,
+        update: &Update,
+    ) -> RegistryResult<OperationResult> {
+        let observed_metageneration = match &observed.version {
+            ObservedVersion::Legacy => TimeBasedId::ZERO,
+            ObservedVersion::V(version) => version.metageneration,
+        };
+        let Patch::SetExpiry {
+            expiry,
+            expiration_policy,
+        } = update.patch;
+        // Bigtable stores expiry in every cell's family and timestamp, so the update
+        // rewrites the whole row from `observed`.
+        let payload = match (&observed.payload, expiration_policy) {
+            (EntryPayload::Inline(metadata, bytes), Some(policy)) => {
+                let mut metadata = metadata.clone();
+                metadata.expiration_policy = policy;
+                Cow::Owned(EntryPayload::Inline(metadata, bytes.clone()))
+            }
+            (payload, _) => Cow::Borrowed(payload),
+        };
+        let path = key.as_storage_path().to_string().into_bytes();
+        let mutations = entry_mutations(&path, Some(expiry), &update.version, &payload)
+            .map_err(corrupt_row_error)?;
+        let predicate = compare_and_update_predicate(observed_metageneration, &update.version);
+        let order = RecordOrder::Versioned(update.version);
+
+        self.backend
+            .change_stream
+            .begin_update(key.as_storage_path(), order, Some(expiry))
+            .await?;
+        let applied = self
+            .backend
+            .check_and_mutate_once(&path, &predicate, &mutations, "compare_and_update")
+            .await
+            .map_err(|error| mutation_error(error, "compare_and_update"))?;
+        if applied {
+            self.backend
+                .change_stream
+                .commit_update(key.as_storage_path(), order, Some(expiry))
+                .await;
+        }
+
+        Ok(OperationResult::applied_if(applied))
+    }
+
+    async fn blind_compare_and_write(
+        &self,
+        key: &RegistryKey,
+        write: &WriteEntry,
+    ) -> RegistryResult<OperationResult> {
+        let predicate = blind_compare_and_write_predicate(&write.version);
+        self.write_if(key, predicate, write, "blind_compare_and_write")
+            .await
+    }
+
+    async fn join(&self) {
+        flush_change_stream(&self.backend.change_stream).await;
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+#[async_trait::async_trait]
+impl crate::backend::common::registry::TestRegistry for BigtableRegistry {
+    async fn insert_legacy(
+        &self,
+        key: &RegistryKey,
+        expiry: Option<Timestamp>,
+        payload: EntryPayload<Bytes>,
+    ) {
+        let path = key.as_storage_path().to_string().into_bytes();
+        let mutations = payload_mutations(&path, expiry, &payload).expect("encoding a legacy row");
+        self.backend
+            .mutate(path, mutations, "insert_legacy")
+            .await
+            .expect("writing a legacy row");
+    }
+}
+
+/// Converts a failed registry read into a [`RegistryError`].
+///
+/// Reads never change the registry, so a retryable failure is
+/// [`RegistryErrorKind::Unavailable`].
+fn read_error(error: BigTableError, action: &'static str) -> RegistryError {
+    objectstore_metrics::count!("bigtable.failures", action = action);
+    let kind = if is_retryable(&error) {
+        RegistryErrorKind::Unavailable
+    } else {
+        RegistryErrorKind::Failure
+    };
+    RegistryError::new(kind, error)
+}
+
+/// Converts a failed registry `CheckAndMutateRow` into a [`RegistryError`].
+///
+/// Authentication fails before the mutation reaches the row, so it is
+/// [`RegistryErrorKind::Unavailable`]. Any other retryable failure may follow an applied
+/// mutation, so it is [`RegistryErrorKind::Ambiguous`].
+fn mutation_error(error: BigTableError, action: &'static str) -> RegistryError {
+    objectstore_metrics::count!("bigtable.failures", action = action);
+    let kind = match &error {
+        _ if !is_retryable(&error) => RegistryErrorKind::Failure,
+        BigTableError::GCPAuthError(_) => RegistryErrorKind::Unavailable,
+        BigTableError::RpcError(status) if status.code() == Code::Unauthenticated => {
+            RegistryErrorKind::Unavailable
+        }
+        _ => RegistryErrorKind::Ambiguous,
+    };
+    RegistryError::new(kind, error)
+}
+
+/// Converts a row that fails to encode or decode into a [`RegistryError`].
+fn corrupt_row_error(error: Error) -> RegistryError {
+    RegistryError::new(RegistryErrorKind::Failure, error)
 }
 
 /// Runs a single Bigtable RPC in a `bigtable.request` span that records its gRPC status.
@@ -3353,6 +3893,175 @@ mod tests {
         ));
 
         Ok(())
+    }
+
+    // --- Section 8: ObjectRegistry ---
+    //
+    // `tests/registry_compliance.rs` covers the protocol. These cover what is specific to
+    // Bigtable.
+
+    /// Both legacy tombstone formats read as redirects to their own row, and blind writes
+    /// can't replace them.
+    #[tokio::test]
+    async fn registry_reads_and_protects_legacy_tombstones() -> Result<()> {
+        let backend = create_test_backend().await?;
+        let legacy_metadata = make_id();
+        write_legacy_tombstone(&backend, &legacy_metadata, ExpirationPolicy::Manual, None).await?;
+        let empty_redirect = make_id();
+        write_empty_redirect_tombstone(&backend, &empty_redirect).await?;
+        let registry = BigtableRegistry::new(backend);
+
+        for id in [legacy_metadata, empty_redirect] {
+            let key = RegistryKey::Object(id.clone());
+            let read = registry.get_entry_with_payload(&key).await?;
+            assert!(
+                matches!(
+                    read,
+                    RegistryRead::Exists(Entry {
+                        version: ObservedVersion::Legacy,
+                        ..
+                    })
+                ),
+                "{read:?}"
+            );
+            assert_eq!(read.redirect_target(), Some(&id));
+            assert_eq!(registry.get_entry(&key).await?.redirect_target(), Some(&id));
+
+            let blind = Entry {
+                expiry: None,
+                version: version(10, 11),
+                payload: EntryPayload::Inline(Metadata::default(), Bytes::from_static(b"blind")),
+            };
+            let result = registry.blind_compare_and_write(&key, &blind).await?;
+            assert!(matches!(result, OperationResult::Rejected), "{result:?}");
+            assert_eq!(registry.get_entry(&key).await?.redirect_target(), Some(&id));
+        }
+
+        Ok(())
+    }
+
+    /// Writes report `begin_*` before and `commit_*` after an applied write or update, and
+    /// only `begin_*` for a rejected one.
+    #[tokio::test]
+    async fn registry_reports_changes() -> Result<()> {
+        use crate::change_stream::testing::{Record, RecordingStream};
+
+        let stream = Arc::new(RecordingStream::default());
+        let mut backend = create_test_backend().await?;
+        backend.change_stream = stream.clone();
+        let registry = BigtableRegistry::new(backend);
+
+        let key = RegistryKey::Object(make_id());
+        let path = key.as_storage_path().to_string();
+        let marker = |version| Entry {
+            expiry: None,
+            version,
+            payload: EntryPayload::DeletionMarker,
+        };
+
+        let write = marker(version(10, 11));
+        let order = RecordOrder::Versioned(write.version);
+        let result = registry
+            .compare_and_write(&key, &RegistryRead::NotFound, &write)
+            .await?;
+        assert!(matches!(result, OperationResult::Applied), "{result:?}");
+        assert_eq!(
+            stream.take(),
+            [
+                Record::BeginWrite {
+                    path: path.clone(),
+                    order,
+                    expires_at: None,
+                },
+                Record::CommitWrite {
+                    path: path.clone(),
+                    order,
+                    // The key plus the empty `d` cell and two 8-byte version cells.
+                    size: path.len() as u64 + 16,
+                    expires_at: None,
+                },
+            ]
+        );
+
+        let stale = marker(version(20, 21));
+        let result = registry
+            .compare_and_write(&key, &RegistryRead::NotFound, &stale)
+            .await?;
+        assert!(matches!(result, OperationResult::Rejected), "{result:?}");
+        assert_eq!(
+            stream.take(),
+            [Record::BeginWrite {
+                path: path.clone(),
+                order: RecordOrder::Versioned(stale.version),
+                expires_at: None,
+            }]
+        );
+
+        let RegistryRead::Exists(observed) = registry.get_entry_with_payload(&key).await? else {
+            panic!("expected an entry");
+        };
+        let expiry = Timestamp::now() + Duration::from_secs(600);
+        let update = Update {
+            version: version(10, 12),
+            patch: Patch::SetExpiry {
+                expiry,
+                expiration_policy: None,
+            },
+        };
+        let order = RecordOrder::Versioned(update.version);
+        let result = registry
+            .compare_and_update(&key, &observed, &update)
+            .await?;
+        assert!(matches!(result, OperationResult::Applied), "{result:?}");
+        assert_eq!(
+            stream.take(),
+            [
+                Record::BeginUpdate {
+                    path: path.clone(),
+                    order,
+                    expires_at: Some(expiry),
+                },
+                Record::CommitUpdate {
+                    path,
+                    order,
+                    expires_at: Some(expiry),
+                },
+            ]
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn registry_error_kinds() {
+        let status = |code| BigTableError::RpcError(tonic::Status::new(code, "test"));
+
+        // Reads change nothing, so retryable failures are safe to retry.
+        let read = |error| read_error(error, "test").kind();
+        assert_eq!(
+            read(status(Code::DeadlineExceeded)),
+            RegistryErrorKind::Unavailable
+        );
+        assert_eq!(read(status(Code::NotFound)), RegistryErrorKind::Failure);
+
+        // Mutations may have been applied unless they failed authentication.
+        let mutation = |error| mutation_error(error, "test").kind();
+        for error in [
+            status(Code::DeadlineExceeded),
+            status(Code::Unavailable),
+            status(Code::Internal),
+            BigTableError::TimeoutError(2),
+        ] {
+            assert_eq!(mutation(error), RegistryErrorKind::Ambiguous);
+        }
+        assert_eq!(
+            mutation(status(Code::Unauthenticated)),
+            RegistryErrorKind::Unavailable
+        );
+        assert_eq!(
+            mutation(status(Code::InvalidArgument)),
+            RegistryErrorKind::Failure
+        );
     }
 
     // --- Range Request Tests ---
