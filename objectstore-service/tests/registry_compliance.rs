@@ -74,6 +74,7 @@ macro_rules! registry_compliance_tests {
             compare_and_update_applies_when_metageneration_matches,
             compare_and_update_preserves_inline_payload_and_sets_metadata_expiry,
             compare_and_update_preserves_each_payload_variant,
+            compare_and_update_sets_expiration_policy_on_inline_entries,
             compare_and_update_retry_of_applied_update_is_applied,
             compare_and_update_applies_when_metageneration_matches_other_update,
             compare_and_update_ignores_generation,
@@ -260,7 +261,20 @@ fn with_metadata_expiry(payload: &EntryPayload<Bytes>, expiry: Timestamp) -> Ent
 fn set_expiry(version: Version, expiry: Timestamp) -> Update {
     Update {
         version,
-        patch: Patch::SetExpiry(expiry),
+        patch: Patch::SetExpiry {
+            expiry,
+            expiration_policy: None,
+        },
+    }
+}
+
+fn set_expiry_and_policy(version: Version, expiry: Timestamp, policy: ExpirationPolicy) -> Update {
+    Update {
+        version,
+        patch: Patch::SetExpiry {
+            expiry,
+            expiration_policy: Some(policy),
+        },
     }
 }
 
@@ -758,6 +772,34 @@ async fn compare_and_update_preserves_each_payload_variant(r: &impl ObjectRegist
                 expiry: Some(at(600)),
                 version: update.version,
                 payload: with_metadata_expiry(&write.payload, at(600)),
+            },
+        );
+    }
+}
+
+/// A given expiration policy replaces the stored policy of inline entries. Other payloads
+/// store no policy, so it doesn't affect them.
+async fn compare_and_update_sets_expiration_policy_on_inline_entries(r: &impl ObjectRegistry) {
+    let policy = ExpirationPolicy::TimeToLive(Duration::from_secs(600));
+    for payload in every_payload() {
+        let key = object_key();
+        let write = entry(v(10, 11), payload);
+        seed(r, &key, &write).await;
+        let observed = read_entry(r, &key).await;
+
+        let update = set_expiry_and_policy(v(10, 12), at(600), policy);
+        assert_applied(r.compare_and_update(&key, &observed, &update).await);
+
+        let mut expected = with_metadata_expiry(&write.payload, at(600));
+        if let EntryPayload::Inline(metadata, _) = &mut expected {
+            metadata.expiration_policy = policy;
+        }
+        assert_entry(
+            &read(r, &key).await,
+            &Entry {
+                expiry: Some(at(600)),
+                version: update.version,
+                payload: expected,
             },
         );
     }

@@ -988,7 +988,10 @@ impl ObjectRegistry for InMemoryRegistry {
             ObservedVersion::Legacy => TimeBasedId::ZERO,
             ObservedVersion::V(version) => version.metageneration,
         };
-        let Patch::SetExpiry(expiry) = update.patch;
+        let Patch::SetExpiry {
+            expiry,
+            expiration_policy,
+        } = update.patch;
         let order = RecordOrder::Versioned(update.version);
 
         self.change_stream
@@ -1015,6 +1018,9 @@ impl ObjectRegistry for InMemoryRegistry {
                 stored.version = ObservedVersion::V(update.version);
                 if let EntryPayload::Inline(metadata, _) = &mut stored.payload {
                     metadata.time_expires = Some(expiry);
+                    if let Some(policy) = expiration_policy {
+                        metadata.expiration_policy = policy;
+                    }
                 }
             }
             applies
@@ -1973,7 +1979,10 @@ mod registry_tests {
         let observed = read_entry(&registry, &key).await;
         let update = Update {
             version: version(10, 11),
-            patch: Patch::SetExpiry(now() + Duration::from_secs(60)),
+            patch: Patch::SetExpiry {
+                expiry: now() + Duration::from_secs(60),
+                expiration_policy: None,
+            },
         };
         assert_applied(registry.compare_and_update(&key, &observed, &update).await);
     }
@@ -1993,14 +2002,20 @@ mod registry_tests {
         let expiry = now() + Duration::from_secs(60);
         let update = Update {
             version: version(10, 12),
-            patch: Patch::SetExpiry(expiry),
+            patch: Patch::SetExpiry {
+                expiry,
+                expiration_policy: None,
+            },
         };
         assert_applied(registry.compare_and_update(&key, &observed, &update).await);
         assert_applied(registry.compare_and_update(&key, &observed, &update).await);
 
         let stale = Update {
             version: version(10, 13),
-            patch: Patch::SetExpiry(expiry),
+            patch: Patch::SetExpiry {
+                expiry,
+                expiration_policy: None,
+            },
         };
         assert_rejected(registry.compare_and_update(&key, &observed, &stale).await);
     }
@@ -2100,7 +2115,10 @@ mod registry_tests {
         let expiry = now() + Duration::from_secs(60);
         let update = Update {
             version: version(10, 12),
-            patch: Patch::SetExpiry(expiry),
+            patch: Patch::SetExpiry {
+                expiry,
+                expiration_policy: None,
+            },
         };
         assert_applied(registry.compare_and_update(&key, &observed, &update).await);
         let path = key.as_storage_path().to_string();
