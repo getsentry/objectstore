@@ -20,6 +20,9 @@
 //! [`ObjectRegistry::blind_compare_and_write`] has an important edge case that must be
 //! handled if `Ambiguous` errors prompted retries. See its documentation for more.
 //!
+//! [`OperationRunner`] drives these retries for callers, including the re-read that a
+//! rejection after an `Ambiguous` error requires.
+//!
 //! # Data model
 //!
 //! Each entry in the registry is identified by a [`RegistryKey`]. A `RegistryKey` can be
@@ -218,6 +221,23 @@ pub type ObjectEntry = Entry<ObservedVersion, Bytes>;
 /// [`ObjectRegistry::blind_compare_and_write`].
 pub type WriteEntry = Entry<Version, Bytes>;
 
+impl WriteEntry {
+    /// Returns `true` if `read` shows that this entry was written.
+    ///
+    /// Compares `generation` only: a later [`ObjectRegistry::compare_and_update`] may have
+    /// bumped `metageneration` over a write that did land. Use this to interpret the
+    /// re-read in [`OperationRunner::run_mutation_safely`].
+    pub fn landed(&self, read: &MetaRead) -> bool {
+        matches!(
+            read,
+            RegistryRead::Exists(Entry {
+                version: ObservedVersion::V(version),
+                ..
+            }) if version.generation == self.version.generation
+        )
+    }
+}
+
 /// The result of a registry lookup. [`RegistryRead::Exists`] does not imply that the
 /// entry hasn't expired.
 ///
@@ -344,6 +364,15 @@ impl RegistryErrorKind {
     /// Returns `true` if an operation failing with this kind may succeed when retried.
     pub fn is_retryable(self) -> bool {
         !matches!(self, Self::Failure)
+    }
+
+    /// Returns a short, stable name for this kind, for use in metric tags.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::Ambiguous => "ambiguous",
+            Self::Failure => "failure",
+        }
     }
 }
 
@@ -612,6 +641,185 @@ pub trait TestRegistry: ObjectRegistry {
     );
 }
 
+/// Drives [`ObjectRegistry`] operations under a retry policy.
+///
+/// [`ObjectRegistry`] implementations make a single attempt per call. `OperationRunner`
+/// retries retryable [`RegistryError`]s immediately and, for CAS operations, resolves
+/// rejections that follow an `Ambiguous` error.
+#[derive(Clone, Debug)]
+pub struct OperationRunner {
+    /// Number of retries after the first attempt.
+    pub retries: u8,
+}
+
+impl Default for OperationRunner {
+    fn default() -> Self {
+        Self { retries: 3 }
+    }
+}
+
+impl OperationRunner {
+    /// Runs `attempt` until it succeeds, fails with a non-retryable error, or exhausts the
+    /// retries. For `compare_and_write` and `blind_compare_and_write`, use
+    /// [`run_mutation_safely`](Self::run_mutation_safely) instead.
+    ///
+    /// Returns the last attempt's result.
+    ///
+    /// ```no_run
+    /// # use objectstore_service::backend::common::registry::*;
+    /// # async fn example(registry: InMemoryRegistry, key: RegistryKey) -> RegistryResult<()> {
+    /// let runner = OperationRunner::default();
+    /// let observed = runner.run("get_entry", || registry.get_entry(&key)).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn run<T, F, Fut>(&self, action: &'static str, attempt: F) -> RegistryResult<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = RegistryResult<T>>,
+    {
+        self.retry(action, attempt).await.1
+    }
+
+    /// Runs `attempt` until it succeeds, fails with a non-retryable error, or exhausts the
+    /// retries. Usable with [`ObjectRegistry`]'s CAS operations. Attempts to resolve
+    /// situations where it's unclear whether the operation was applied or not.
+    ///
+    /// Unlike [`run`](Self::run), this method is aware of some special handling needed by
+    /// [`ObjectRegistry::compare_and_write`] and [`ObjectRegistry::blind_compare_and_write`]:
+    /// if an [`OperationResult::Rejected`] was preceded by an attempt that returned
+    /// [`RegistryErrorKind::Ambiguous`], it's unclear whether the operation was applied and
+    /// superseded or never applied at all. When this happens, `run_mutation_safely` will
+    /// re-read the stored entry and pass it into `resolve` to ascertain what happened.
+    ///
+    /// - For [`ObjectRegistry::compare_and_write`], an entry that doesn't show our write
+    ///   means we lost a race: return [`OperationResult::Rejected`].
+    /// - For [`ObjectRegistry::blind_compare_and_write`], it's unknown whether our write
+    ///   was applied: return a [`RegistryErrorKind::Failure`] error.
+    ///
+    /// ```no_run
+    /// # use objectstore_service::backend::common::registry::*;
+    /// # async fn example(
+    /// #     registry: InMemoryRegistry,
+    /// #     key: RegistryKey,
+    /// #     write: WriteEntry,
+    /// # ) -> RegistryResult<()> {
+    /// let runner = OperationRunner::default();
+    /// let observed = runner.run("get_entry", || registry.get_entry(&key)).await?;
+    /// let result = runner
+    ///     .run_mutation_safely(
+    ///         "compare_and_write",
+    ///         &registry,
+    ///         &key,
+    ///         || registry.compare_and_write(&key, &observed, &write),
+    ///         |read| Ok(OperationResult::applied_if(write.landed(read))),
+    ///     )
+    ///     .await?;
+    ///
+    /// let blind_result = runner
+    ///     .run_mutation_safely(
+    ///         "blind_compare_and_write",
+    ///         &registry,
+    ///         &key,
+    ///         || registry.blind_compare_and_write(&key, &write),
+    ///         |read| {
+    ///             write
+    ///                 .landed(read)
+    ///                 .then_some(OperationResult::Applied)
+    ///                 .ok_or_else(|| {
+    ///                     let msg = "ambiguous blind write outcome";
+    ///                     RegistryError::new(RegistryErrorKind::Failure, msg)
+    ///                 })
+    ///         },
+    ///     )
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn run_mutation_safely<F, Fut>(
+        &self,
+        action: &'static str,
+        registry: &dyn ObjectRegistry,
+        key: &RegistryKey,
+        attempt: F,
+        resolve: impl FnOnce(&MetaRead) -> RegistryResult<OperationResult>,
+    ) -> RegistryResult<OperationResult>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = RegistryResult<OperationResult>>,
+    {
+        let (saw_ambiguous, result) = self.retry(action, attempt).await;
+        match result? {
+            OperationResult::Rejected if saw_ambiguous => {
+                let resolved = match self.run("get_entry", || registry.get_entry(key)).await {
+                    Ok(read) => resolve(&read),
+                    Err(error) => Err(error),
+                };
+                let outcome_tag = match &resolved {
+                    Ok(OperationResult::Applied) => "applied",
+                    Ok(OperationResult::Rejected) => "rejected",
+                    Err(_) => "error",
+                };
+                objectstore_metrics::count!(
+                    "registry.ambiguous_rejections",
+                    action = action,
+                    outcome = outcome_tag
+                );
+                resolved
+            }
+            result => Ok(result),
+        }
+    }
+
+    /// Runs `attempt` until it succeeds, fails with a non-retryable error, or exhausts the
+    /// retries. Returns the final attempt's result and whether any attempt failed with an
+    /// `Ambiguous` error.
+    async fn retry<T, F, Fut>(
+        &self,
+        action: &'static str,
+        mut attempt: F,
+    ) -> (bool, RegistryResult<T>)
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = RegistryResult<T>>,
+    {
+        let mut saw_ambiguous = false;
+        let mut retries_left = self.retries;
+
+        loop {
+            let mut timer =
+                objectstore_metrics::timer!("registry.attempt.latency", action = action);
+            let result = attempt().await;
+            let error = match &result {
+                Ok(_) => {
+                    timer.set_tag("result", "ok");
+                    timer.record();
+                    return (saw_ambiguous, result);
+                }
+                Err(error) => error,
+            };
+
+            let kind = error.kind();
+            // Dropping the timer records the attempt with `success:false`.
+            timer.set_tag("result", kind.as_str());
+            drop(timer);
+
+            saw_ambiguous |= kind == RegistryErrorKind::Ambiguous;
+            if !kind.is_retryable() || retries_left == 0 {
+                objectstore_metrics::count!(
+                    "registry.failures",
+                    action = action,
+                    kind = kind.as_str()
+                );
+                return (saw_ambiguous, result);
+            }
+
+            retries_left -= 1;
+            objectstore_metrics::count!("registry.retries", action = action, kind = kind.as_str());
+        }
+    }
+}
+
 /// A 64-bit, Snowflake-like identifier ordered by creation time.
 ///
 /// | Bit (MSB first) | 0      | 1..=43                        | 44..=63 |
@@ -707,7 +915,343 @@ impl fmt::Display for TimeBasedId {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
+    use objectstore_types::scope::{Scope, Scopes};
+
     use super::*;
+    use crate::id::ObjectContext;
+
+    /// A runner that retries up to three times.
+    fn runner() -> OperationRunner {
+        OperationRunner { retries: 3 }
+    }
+
+    fn error(kind: RegistryErrorKind) -> RegistryError {
+        RegistryError::new(kind, "injected")
+    }
+
+    /// Returns an attempt closure that replays `script`, one result per call.
+    fn scripted<T: Send + 'static>(
+        script: &mut VecDeque<RegistryResult<T>>,
+    ) -> impl FnMut() -> std::future::Ready<RegistryResult<T>> + '_ {
+        || std::future::ready(script.pop_front().expect("attempted too many times"))
+    }
+
+    fn make_key() -> RegistryKey {
+        RegistryKey::Object(ObjectId::random(ObjectContext {
+            usecase: "testing".parse().unwrap(),
+            scopes: Scopes::from_iter([Scope::create("testing", "value").unwrap()]),
+        }))
+    }
+
+    fn deletion_marker(generation: u64, metageneration: u64) -> WriteEntry {
+        Entry {
+            expiry: None,
+            version: Version {
+                generation: TimeBasedId::from_u64(generation),
+                metageneration: TimeBasedId::from_u64(metageneration),
+            },
+            payload: EntryPayload::DeletionMarker,
+        }
+    }
+
+    fn landed_or_rejected(
+        write: &WriteEntry,
+    ) -> impl FnOnce(&MetaRead) -> RegistryResult<OperationResult> + '_ {
+        |read| Ok(OperationResult::applied_if(write.landed(read)))
+    }
+
+    #[tokio::test]
+    async fn run_retries_retryable_errors() {
+        let mut script = VecDeque::from([
+            Err(error(RegistryErrorKind::Unavailable)),
+            Err(error(RegistryErrorKind::Ambiguous)),
+            Ok(5),
+        ]);
+        let result = runner().run("test", scripted(&mut script)).await;
+        assert_eq!(result.unwrap(), 5);
+        assert!(script.is_empty());
+    }
+
+    #[tokio::test]
+    async fn run_stops_on_failure() {
+        let mut script = VecDeque::from([Err(error(RegistryErrorKind::Failure)), Ok(5)]);
+        let result = runner().run("test", scripted(&mut script)).await;
+        // Make sure we return the failed result
+        assert_eq!(result.unwrap_err().kind(), RegistryErrorKind::Failure);
+        // Make sure we didn't keep going after the failure
+        assert_eq!(script.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn run_returns_last_error_after_retries() {
+        let mut script: VecDeque<RegistryResult<()>> = VecDeque::from([
+            Err(error(RegistryErrorKind::Ambiguous)),
+            Err(error(RegistryErrorKind::Unavailable)),
+            Err(error(RegistryErrorKind::Unavailable)),
+            Err(error(RegistryErrorKind::Unavailable)),
+            Err(error(RegistryErrorKind::Failure)),
+        ]);
+        let result = runner().run("test", scripted(&mut script)).await;
+        // Make sure we return the last attempt's result
+        assert_eq!(result.unwrap_err().kind(), RegistryErrorKind::Unavailable);
+        // Make sure we stopped retrying after since the limit was hit
+        assert_eq!(script.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mutation_rejected_without_ambiguous_is_rejected() {
+        let registry = InMemoryRegistry::new();
+        let mut script = VecDeque::from([
+            Err(error(RegistryErrorKind::Unavailable)),
+            Ok(OperationResult::Rejected),
+        ]);
+        let result = runner()
+            .run_mutation_safely(
+                "test",
+                &registry,
+                &make_key(),
+                scripted(&mut script),
+                |_| panic!("resolve must not be called without an Ambiguous error"),
+            )
+            .await;
+        assert!(
+            matches!(result, Ok(OperationResult::Rejected)),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mutation_applied_after_ambiguous_is_applied() {
+        let registry = InMemoryRegistry::new();
+        let mut script = VecDeque::from([
+            Err(error(RegistryErrorKind::Ambiguous)),
+            Ok(OperationResult::Applied),
+        ]);
+        let result = runner()
+            .run_mutation_safely(
+                "test",
+                &registry,
+                &make_key(),
+                scripted(&mut script),
+                |_| panic!("resolve must not be called for an applied operation"),
+            )
+            .await;
+        assert!(matches!(result, Ok(OperationResult::Applied)), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn mutation_rejected_after_ambiguous_resolves_landed_write() {
+        let registry = InMemoryRegistry::new();
+        let key = make_key();
+        let write = deletion_marker(10, 11);
+        // Our "ambiguous" attempt actually landed.
+        let applied = registry
+            .blind_compare_and_write(&key, &write)
+            .await
+            .unwrap();
+        assert!(matches!(applied, OperationResult::Applied));
+
+        let mut script = VecDeque::from([
+            Err(error(RegistryErrorKind::Ambiguous)),
+            Ok(OperationResult::Rejected),
+        ]);
+        let result = runner()
+            .run_mutation_safely(
+                "test",
+                &registry,
+                &key,
+                scripted(&mut script),
+                landed_or_rejected(&write),
+            )
+            .await;
+        assert!(matches!(result, Ok(OperationResult::Applied)), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn mutation_rejected_after_ambiguous_resolves_lost_race() {
+        let registry = InMemoryRegistry::new();
+        let key = make_key();
+        let write = deletion_marker(10, 11);
+        // Another writer's entry is in place instead of ours.
+        let other = deletion_marker(20, 21);
+        let applied = registry
+            .blind_compare_and_write(&key, &other)
+            .await
+            .unwrap();
+        assert!(matches!(applied, OperationResult::Applied));
+
+        let mut script = VecDeque::from([
+            Err(error(RegistryErrorKind::Ambiguous)),
+            Ok(OperationResult::Rejected),
+        ]);
+        let result = runner()
+            .run_mutation_safely(
+                "test",
+                &registry,
+                &key,
+                scripted(&mut script),
+                landed_or_rejected(&write),
+            )
+            .await;
+        assert!(
+            matches!(result, Ok(OperationResult::Rejected)),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mutation_runs_registry_operations() {
+        let registry = InMemoryRegistry::new();
+        let runner = runner();
+        let key = make_key();
+        let write = deletion_marker(10, 11);
+
+        let observed = runner
+            .run("get_entry", || registry.get_entry(&key))
+            .await
+            .unwrap();
+        let result = runner
+            .run_mutation_safely(
+                "test",
+                &registry,
+                &key,
+                || registry.compare_and_write(&key, &observed, &write),
+                landed_or_rejected(&write),
+            )
+            .await;
+        assert!(matches!(result, Ok(OperationResult::Applied)), "{result:?}");
+
+        let read = runner
+            .run("get_entry", || registry.get_entry(&key))
+            .await
+            .unwrap();
+        assert!(write.landed(&read));
+    }
+
+    #[tokio::test]
+    async fn mutation_unresolved_blind_write_fails() {
+        let registry = InMemoryRegistry::new();
+        let key = make_key();
+        let write = deletion_marker(10, 11);
+        // Another writer's entry is in place instead of ours.
+        let other = deletion_marker(20, 21);
+        let applied = registry
+            .blind_compare_and_write(&key, &other)
+            .await
+            .unwrap();
+        assert!(matches!(applied, OperationResult::Applied));
+
+        let mut script = VecDeque::from([
+            Err(error(RegistryErrorKind::Ambiguous)),
+            Ok(OperationResult::Rejected),
+        ]);
+        let result = runner()
+            .run_mutation_safely(
+                "blind_compare_and_write",
+                &registry,
+                &key,
+                scripted(&mut script),
+                |read| {
+                    write
+                        .landed(read)
+                        .then_some(OperationResult::Applied)
+                        .ok_or_else(|| {
+                            let msg = "ambiguous blind write outcome";
+                            RegistryError::new(RegistryErrorKind::Failure, msg)
+                        })
+                },
+            )
+            .await;
+        assert_eq!(result.unwrap_err().kind(), RegistryErrorKind::Failure);
+    }
+
+    /// Returns the captured metrics named `name`, with the timer's duration value stripped.
+    fn captured(metrics: &[String], name: &str) -> Vec<String> {
+        metrics
+            .iter()
+            .filter(|metric| metric.starts_with(&format!("{name}:")))
+            .map(|metric| match metric.split_once('|') {
+                Some((_, rest)) if name.ends_with(".latency") => format!("{name}|{rest}"),
+                _ => metric.clone(),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn runner_emits_metrics() {
+        let registry = InMemoryRegistry::new();
+        let key = make_key();
+        let write = deletion_marker(10, 11);
+        let metrics = objectstore_metrics::with_capturing_test_client_async(async {
+            let mut script = VecDeque::from([
+                Err(error(RegistryErrorKind::Ambiguous)),
+                Ok(OperationResult::Rejected),
+            ]);
+            let result = runner()
+                .run_mutation_safely(
+                    "blind_compare_and_write",
+                    &registry,
+                    &key,
+                    scripted(&mut script),
+                    landed_or_rejected(&write),
+                )
+                .await;
+            assert!(
+                matches!(result, Ok(OperationResult::Rejected)),
+                "{result:?}"
+            );
+
+            let mut script: VecDeque<RegistryResult<()>> =
+                VecDeque::from([Err(error(RegistryErrorKind::Failure))]);
+            let _ = runner().run("get_entry", scripted(&mut script)).await;
+        })
+        .await;
+
+        assert_eq!(
+            captured(&metrics, "registry.attempt.latency"),
+            [
+                "registry.attempt.latency|d|#action:blind_compare_and_write,result:ambiguous,success:false",
+                "registry.attempt.latency|d|#action:blind_compare_and_write,result:ok,success:true",
+                "registry.attempt.latency|d|#action:get_entry,result:ok,success:true",
+                "registry.attempt.latency|d|#action:get_entry,result:failure,success:false",
+            ]
+        );
+        assert_eq!(
+            captured(&metrics, "registry.retries"),
+            ["registry.retries:+1|c|#action:blind_compare_and_write,kind:ambiguous"]
+        );
+        assert_eq!(
+            captured(&metrics, "registry.ambiguous_rejections"),
+            ["registry.ambiguous_rejections:+1|c|#action:blind_compare_and_write,outcome:rejected"]
+        );
+        assert_eq!(
+            captured(&metrics, "registry.failures"),
+            ["registry.failures:+1|c|#action:get_entry,kind:failure"]
+        );
+    }
+
+    #[test]
+    fn landed_compares_generation_only() {
+        let write = deletion_marker(10, 11);
+        let read = |version| {
+            RegistryRead::Exists(Entry {
+                expiry: None,
+                version,
+                payload: EntryPayload::<()>::DeletionMarker,
+            })
+        };
+
+        // A later update bumped `metageneration`; the write still landed.
+        let bumped = deletion_marker(10, 12).version;
+        assert!(write.landed(&read(ObservedVersion::V(bumped))));
+
+        let overwritten = deletion_marker(20, 21).version;
+        assert!(!write.landed(&read(ObservedVersion::V(overwritten))));
+        assert!(!write.landed(&read(ObservedVersion::Legacy)));
+        assert!(!write.landed(&RegistryRead::NotFound));
+    }
 
     #[test]
     fn time_based_id_sign_bit() {
