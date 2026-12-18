@@ -1,4 +1,5 @@
 import gzip
+import uuid
 from io import BytesIO
 from typing import Any, cast
 from unittest.mock import Mock
@@ -238,7 +239,7 @@ def _failure(kind: str) -> urllib3.HTTPResponse | Exception:
 
 
 @pytest.mark.parametrize("failure_kind", ["reset", "status"])
-@pytest.mark.parametrize("source_kind", ["bytes", "file"])
+@pytest.mark.parametrize("source_kind", ["bytes", "file", "keyless"])
 def test_direct_put_replays_rewindable_body(
     monkeypatch: pytest.MonkeyPatch, failure_kind: str, source_kind: str
 ) -> None:
@@ -250,8 +251,13 @@ def test_direct_put_replays_rewindable_body(
         ]
     )
     sent = []
+    urls = []
 
-    def request(*args: Any, **kwargs: Any) -> urllib3.HTTPResponse:
+    def request(
+        _conn: Any, method: str, url: str, **kwargs: Any
+    ) -> urllib3.HTTPResponse:
+        assert method == "PUT"
+        urls.append(url)
         sent.append(kwargs["body"].read())
         return outcomes()
 
@@ -260,13 +266,15 @@ def test_direct_put_replays_rewindable_body(
     if source_kind == "file":
         source = BytesIO(b"prefixpayload")
         source.seek(len(b"prefix"))
+    key = None if source_kind == "keyless" else "key"
 
-    assert session.put(source, key="key") == "key"
+    assert session.put(source, key=key) == "key"
     assert sent == [b"payload", b"payload"]
+    assert len(set(urls)) == 1
 
 
 @pytest.mark.parametrize("failure_kind", ["reset", "status"])
-@pytest.mark.parametrize("source_kind", ["compressed", "non_seekable", "keyless"])
+@pytest.mark.parametrize("source_kind", ["compressed", "non_seekable"])
 def test_direct_put_does_not_replay_unrewindable_body(
     monkeypatch: pytest.MonkeyPatch, failure_kind: str, source_kind: str
 ) -> None:
@@ -278,14 +286,40 @@ def test_direct_put_does_not_replay_unrewindable_body(
     source = BytesIO(b"payload")
     if source_kind == "non_seekable":
         source = cast(BytesIO, _ReadOnlyStream(b"payload"))
-    key = None if source_kind == "keyless" else "key"
 
     expected: type[Exception] = (
         RequestError if failure_kind == "status" else urllib3.exceptions.HTTPError
     )
     with pytest.raises(expected):
-        session.put(source, key=key)
+        session.put(source, key="key")
     assert make_request.call_count == 1
+
+
+@pytest.mark.parametrize("key", [None, ""])
+def test_put_without_key_generates_uuid4_key(
+    monkeypatch: pytest.MonkeyPatch, key: str | None
+) -> None:
+    session = _direct_session(monkeypatch, "none")
+    requests = []
+
+    def request(method: str, url: str, **kwargs: Any) -> urllib3.HTTPResponse:
+        requests.append((method, url))
+        generated = url.rsplit("/", 1)[1]
+        return urllib3.HTTPResponse(
+            status=200, body=f'{{"key":"{generated}"}}'.encode()
+        )
+
+    monkeypatch.setattr(session._pool, "request", request)
+
+    first = session.put(b"payload", key=key)
+    second = session.put(b"payload", key=key)
+
+    assert [method for method, _ in requests] == ["PUT", "PUT"]
+    assert first != second
+    for generated in (first, second):
+        parsed = uuid.UUID(generated)
+        assert parsed.version == 4
+        assert str(parsed) == generated
 
 
 def test_get_retries_gateway_errors(monkeypatch: pytest.MonkeyPatch) -> None:
