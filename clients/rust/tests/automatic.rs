@@ -269,6 +269,24 @@ async fn files_remain_direct_and_paths_open_lazily() {
 }
 
 #[tokio::test]
+async fn keyless_uploads_put_a_generated_uuid_v4_key() {
+    for (threshold, replies) in [
+        (None, vec![Reply::Status(200)]),
+        (Some(0), vec![Reply::Create, Reply::Complete]),
+    ] {
+        let server = Server::new(replies).await;
+        server.session(threshold).put("abcd").send().await.unwrap();
+
+        let create = &server.finish()[0];
+        assert_eq!(create.method, Method::PUT);
+        let key = create.uri.path().rsplit('/').next().unwrap();
+        let parsed = uuid::Uuid::parse_str(key).unwrap();
+        assert_eq!(parsed.get_version_num(), 4);
+        assert_eq!(parsed.to_string(), key);
+    }
+}
+
+#[tokio::test]
 async fn path_retry_after_response_before_body_is_consumed() {
     let server = Server::new([Reply::Create, Reply::EarlyOffset(4), Reply::Complete]).await;
     let data: Vec<u8> = (0..8 * 1024 * 1024).map(|n| (n % 251) as u8).collect();
