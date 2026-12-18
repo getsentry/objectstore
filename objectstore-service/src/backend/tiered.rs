@@ -123,7 +123,9 @@ use objectstore_types::time::Timestamp;
 use sentry::{Hub, SentryFutureExt};
 use serde::{Deserialize, Serialize};
 
-use crate::backend::changelog::{Change, ChangeGuard, ChangeLog, ChangeManager, ChangePhase};
+use crate::backend::common::changelog::{
+    Change, ChangeGuard, ChangeLog, ChangeManager, ChangePhase,
+};
 use crate::backend::common::{
     Backend, DeleteResponse, ExpiryTarget, ExpiryUpdate, GetResponse, HighVolumeBackend,
     MetadataResponse, PutResponse, SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate,
@@ -1166,7 +1168,7 @@ mod tests {
 
     use super::*;
     use crate::backend::bigtable::{BigTableBackend, BigTableConfig};
-    use crate::backend::changelog::{InMemoryChangeLog, NoopChangeLog};
+    use crate::backend::common::changelog::{InMemoryChangeLog, NoopChangeLog};
     use crate::backend::gcs::{GcsBackend, GcsConfig};
     use crate::backend::in_memory::InMemoryBackend;
     use crate::backend::testing::{Hooks, TestBackend};

@@ -14,10 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::change_stream::ChangeStreamFactory;
 
 pub mod bigtable;
-pub mod changelog;
 pub mod common;
-pub mod counting;
-mod extensions;
 pub mod gcs;
 pub mod in_memory;
 pub mod local_fs;
@@ -71,7 +68,7 @@ pub async fn from_config(
         StorageConfig::Tiered(c) => {
             let hv = hv_from_config(c.high_volume, streams).await?;
             let lt = from_leaf_config(*c.long_term, streams).await?;
-            let log = Box::new(changelog::NoopChangeLog);
+            let log = Box::new(common::changelog::NoopChangeLog);
             let mut backend = tiered::TieredStorage::new(hv, lt, log);
             if let Some(limits) = c.concurrency {
                 backend = backend.with_concurrency(limits);

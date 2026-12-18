@@ -314,7 +314,7 @@ mod tests {
     use reqwest::StatusCode;
 
     use super::{BackendDetail, BackendResponseError, status_to_kind};
-    use crate::backend::extensions::ReqwestResultExt;
+    use crate::backend::common::extensions::ReqwestResultExt;
     use crate::error::{Error, ErrorKind};
 
     #[test]

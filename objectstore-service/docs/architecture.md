@@ -129,7 +129,7 @@ label derived from the usecase once per operation. Batch operations are also
 counted. This counter can be straightforwardly summed by
 `app_feature`.
 
-The counter is incremented in the [`CountingBackend`](backend::counting::CountingBackend)
+The counter is incremented in the [`CountingBackend`](backend::common::counting::CountingBackend)
 decorator which [`StorageService::new`] applies to its backend. Wrapping the
 outermost decorator owned by `StorageService` covers every operation called by
 `StorageService` itself as well as batched operations that are run through
@@ -206,7 +206,7 @@ storage as well as for the tombstone record in high-volume storage.
 `size` is a count of bytes that the backend actually stores for an object. This
 includes object payloads, metadata, and sometimes backend-specific overhead.
 
-Decorators such as [`CountingBackend`](backend::counting::CountingBackend) and
+Decorators such as [`CountingBackend`](backend::common::counting::CountingBackend) and
 [`TieredStorage`](backend::tiered::TieredStorage) don't publish change streams
 of their own; only leaf backends that actually own bytes do.
 
