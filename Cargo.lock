@@ -486,8 +486,9 @@ dependencies = [
 
 [[package]]
 name = "bigtable_rs"
-version = "0.4.1"
-source = "git+https://github.com/getsentry/bigtable_rs.git?rev=5d1ddf84f44d0bf33fe0628b8117ae5caa35b8f8#5d1ddf84f44d0bf33fe0628b8117ae5caa35b8f8"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d033936a338544551cfafa5056dc5211dc3fd88337cbe9b5bd4a6be8adcad3b"
 dependencies = [
  "futures-util",
  "gcp_auth",
