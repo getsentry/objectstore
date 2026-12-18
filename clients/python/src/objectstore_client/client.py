@@ -123,10 +123,35 @@ class Usecase:
 DEFAULT_CONNECT_TIMEOUT = 0.1
 
 
+def _retry_policy(retries: int) -> urllib3.Retry:
+    """Retry connection errors, read errors and gateway errors up to `retries` times.
+
+    urllib3 only retries read errors and statuses for idempotent methods (not POST or
+    PATCH), and rewinds seekable request bodies before each retry. Bodies that cannot
+    be rewound opt out of read and status retries per request.
+    """
+    return urllib3.Retry(
+        connect=retries,
+        read=retries,
+        status=retries,
+        status_forcelist=(502, 503, 504),
+        backoff_factor=0.5,
+        backoff_jitter=0.5,
+        # Return the last response so that `raise_for_status` raises `RequestError`.
+        raise_on_status=False,
+    )
+
+
+def _is_seekable(body: IO[bytes]) -> bool:
+    try:
+        return bool(body.seekable())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 @dataclass
 class _ConnectionDefaults:
-    retries: urllib3.Retry = urllib3.Retry(connect=3, read=0)
-    """We only retry connection problems, as we cannot rewind our compression stream."""
+    retries: urllib3.Retry = _retry_policy(3)
 
     timeout: urllib3.Timeout = urllib3.Timeout(
         connect=DEFAULT_CONNECT_TIMEOUT, read=None
@@ -150,9 +175,13 @@ class Client:
             "http://objectstore:8888"). metrics_backend: Optional metrics backend for
             tracking storage operations. Defaults to ``NoOpMetricsBackend`` if not
             provided.
-        retries: Number of connection retries for failed requests.
-            Defaults to ``3`` if not specified. **Note:** only connection failures are
-            retried, not read failures (as compression streams cannot be rewound).
+        retries: Number of retries for failed requests. Defaults to ``3`` if not
+            specified. Connection failures are always retried. Read failures and
+            502/503/504 responses are retried for ``get``, ``head``, ``delete``, and
+            ``put`` with a ``key``, but not for ``extend_expiry``. Uploads without
+            a ``key``, and bodies compressed on the fly or read from a non-seekable
+            stream, only retry connection failures, as they cannot be safely sent
+            again.
         timeout_ms: Read timeout in milliseconds for API requests. The read timeout
             is the maximum time to wait between consecutive read operations on the
             socket (i.e., between receiving chunks of data). Defaults to no read timeout
@@ -195,12 +224,7 @@ class Client:
         connection_kwargs_to_use = asdict(_ConnectionDefaults())
 
         if retries is not None:
-            connection_kwargs_to_use["retries"] = urllib3.Retry(
-                connect=retries,
-                # we only retry connection problems, as we cannot rewind our
-                # compression stream
-                read=0,
-            )
+            connection_kwargs_to_use["retries"] = _retry_policy(retries)
 
         if timeout_ms:
             connection_kwargs_to_use["timeout"] = urllib3.Timeout(
@@ -567,17 +591,18 @@ class Session:
             try:
                 if compression != "none":
                     body = _compression.compressing_reader(original_body, compression)
-                    # For on-the-fly compression, don't attempt read retries,
-                    # as the stream cannot be rewound after data has been consumed.
-                    pool_retries = self._pool.retries
-                    if isinstance(pool_retries, urllib3.Retry):
-                        retries = pool_retries.new(read=0)
-                    elif isinstance(pool_retries, int):
-                        retries = urllib3.Retry(pool_retries, read=0)
                 elif isinstance(contents, bytes):
                     # Buffers are sent verbatim and their size cannot change, so they
                     # declare it upfront instead of using chunked encoding.
                     headers = {**headers, "Content-Length": str(len(contents))}
+
+                if body is not original_body or not _is_seekable(original_body):
+                    # Retrying after the body was sent replays it, which needs a
+                    # rewind. A compression stream cannot seek back once read, and
+                    # urllib3 would re-send only the rest of a non-seekable stream.
+                    retries = urllib3.Retry.from_int(self._pool.retries).new(
+                        read=0, status=0, raise_on_status=False
+                    )
 
                 response = self._pool.request(
                     "POST" if not key else "PUT",
