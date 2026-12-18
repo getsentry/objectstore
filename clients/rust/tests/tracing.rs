@@ -80,6 +80,7 @@ fn simple_operations() {
         session.put("payload").key("my-key").send().await.unwrap();
         session.get("my-key").send().await.unwrap().unwrap();
         session.head("my-key").send().await.unwrap().unwrap();
+        session.presigned_object_url("my-key").build().unwrap();
         session
             .extend_expiry("my-key", ExpiryExtension::FromNow(Duration::from_secs(60)))
             .send()
@@ -102,6 +103,7 @@ fn simple_operations() {
             "objectstore.head",
             vec![("objectstore.found", Value::from(true))],
         ),
+        ("objectstore.presign", vec![]),
         ("objectstore.extend_expiry", vec![]),
         ("objectstore.delete", vec![]),
     ];

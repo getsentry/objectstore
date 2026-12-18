@@ -383,6 +383,13 @@ impl ClientInner {
     pub fn spool_dir(&self) -> Option<&Path> {
         self.spool_dir.as_deref()
     }
+
+    pub fn token_generator(&self) -> Option<&crate::TokenGenerator> {
+        match &self.token {
+            Some(TokenProvider::Generator(generator)) => Some(generator),
+            Some(TokenProvider::Static(_)) | None => None,
+        }
+    }
 }
 
 /// A client for Objectstore. Use [`Client::builder`] to configure and construct a Client.
@@ -519,6 +526,8 @@ pub type ClientStream = BoxStream<'static, io::Result<Bytes>>;
 
 impl Session {
     /// Generates a GET url to the object with the given `key`.
+    ///
+    /// For a time-limited URL that authorizes GET and HEAD, use [`Self::presigned_object_url`].
     ///
     /// This can then be used by downstream services to fetch the given object.
     /// NOTE however that the service does not strictly follow HTTP semantics,

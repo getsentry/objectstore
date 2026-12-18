@@ -1,16 +1,16 @@
-//! Escaping for free-form values carried in HTTP headers.
+//! Utilities for HTTP headers.
 //!
-//! HTTP header values carry only visible ASCII, so any value that may contain arbitrary Unicode —
-//! an object key, a filename, a custom metadata value — has to be escaped to survive the
-//! transport. This module owns that escaping for the whole workspace: it is the only place that
-//! depends on [`percent_encoding`], so callers escape by name rather than by assembling a
-//! character set of their own.
+//! # Escaping
 //!
-//! Encoding is a property of the *transport*, never of the value: everything in memory holds the
-//! logical string, and [`encode_header_value`] is applied only when writing a header.
+//! Objectstore uses visible ASCII in header values. Object keys, filenames and custom metadata
+//! can contain arbitrary Unicode, so they need escaping when written to a header.
+//!
+//! Keep the original string in memory. Use [`encode_header_value`] for a full header value
+//! and [`ExtValue`] for an RFC 8187 parameter such as `filename*`.
 
 use std::borrow::Cow;
 use std::fmt;
+use std::fmt::Write as _;
 use std::str::Utf8Error;
 
 use http::HeaderValue;
@@ -18,6 +18,7 @@ use http::header::ToStrError;
 use percent_encoding::{
     AsciiSet, CONTROLS, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode,
 };
+use serde::Deserialize;
 
 /// The characters escaped when a free-form value is written into a header value.
 ///
@@ -193,6 +194,66 @@ impl fmt::Display for ExtValue<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("UTF-8''")?;
         fmt::Display::fmt(&utf8_percent_encode(self.0, EXT_VALUE_ESCAPE), f)
+    }
+}
+
+/// Whether a browser should download an object or display it inline.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum ContentDisposition {
+    /// Download the object (the default).
+    #[default]
+    Attachment,
+    /// Display the object with browser sandboxing enabled.
+    Inline,
+}
+
+impl ContentDisposition {
+    /// Returns the disposition's HTTP header value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Attachment => "attachment",
+            Self::Inline => "inline",
+        }
+    }
+
+    /// Formats the selected disposition with a stored filename.
+    ///
+    /// The filename is sanitized (`/` and `\` become `-`, dots-only names become all dashes, non-ASCII
+    /// and control characters become `_`) and then escaped for the RFC 6266 quoted-string (`"` is
+    /// backslash-escaped).
+    ///
+    /// A filename that is not pure ASCII cannot be represented in that quoted-string, so it
+    /// additionally gets an RFC 8187 `filename*` parameter carrying the full UTF-8 value. The
+    /// quoted-string then serves as the ASCII fallback for clients that ignore `filename*`.
+    pub fn with_filename(self, filename: &str) -> HeaderValue {
+        let all_dots = filename.chars().all(|c| c == '.');
+
+        let mut result = format!("{}; filename=\"", self.as_str());
+        for c in filename.chars() {
+            let c = match c {
+                '/' | '\\' => '-',
+                '.' if all_dots => '-',
+                '"' => {
+                    result.push('\\');
+                    '"'
+                }
+                c if !c.is_ascii() || c.is_control() => '_',
+                c => c,
+            };
+            result.push(c);
+        }
+        result.push('"');
+
+        if !filename.is_ascii() {
+            write!(result, "; filename*={}", ExtValue(filename))
+                .expect("writing to a string cannot fail");
+        }
+
+        // INVARIANT: every character written above is visible ASCII — the quoted-string replaces
+        // non-ASCII and control characters with `_`, and the `ext-value` is percent-encoded.
+        HeaderValue::from_str(&result).expect("content disposition is a valid header value")
     }
 }
 

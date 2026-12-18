@@ -17,6 +17,7 @@ features = ["resumable-upload-api"]
 async-compression = { workspace = true, features = ["gzip", "tokio", "zstd"] }
 bytes = { workspace = true }
 futures-util = { workspace = true }
+humantime = { workspace = true }
 infer = { workspace = true }
 jsonwebtoken = { workspace = true }
 multer = { workspace = true }

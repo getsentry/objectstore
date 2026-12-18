@@ -33,6 +33,12 @@ pub enum Error {
     /// (pre-signed) token, which cannot be re-scoped.
     #[error("static tokens cannot be re-scoped with custom permissions or expiry")]
     StaticTokenOverride,
+    /// The session has no signing key for pre-signed URLs.
+    #[error("pre-signed URLs require a token generator")]
+    MissingTokenGenerator,
+    /// The requested pre-signed URL would be valid for more than a week.
+    #[error("pre-signed URL validity exceeds the maximum of one week")]
+    PresignDurationTooLong,
     /// Error when URL manipulation fails.
     #[error("{message}")]
     InvalidUrl {

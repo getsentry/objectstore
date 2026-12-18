@@ -82,6 +82,11 @@ mod spans {
             Self(span)
         }
 
+        /// Runs a synchronous operation inside this span.
+        pub fn in_scope<T>(self, operation: impl FnOnce() -> T) -> T {
+            self.0.in_scope(operation)
+        }
+
         /// Runs `future` inside this span.
         pub async fn instrument<F: Future>(self, future: F) -> F::Output {
             future.instrument(self.0).await
@@ -162,6 +167,11 @@ mod noop {
         /// Creates a span for a batch request carrying `operations` operations.
         pub fn batch(_session: &Session, _operations: usize) -> Self {
             Self
+        }
+
+        /// Runs a synchronous operation inside this span.
+        pub fn in_scope<T>(self, operation: impl FnOnce() -> T) -> T {
+            operation()
         }
 
         /// Runs `future` inside this span.
