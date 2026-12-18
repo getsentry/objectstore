@@ -1,4 +1,5 @@
 import gzip
+import http.client
 import os
 import random
 import shutil
@@ -14,7 +15,6 @@ from collections.abc import Generator
 from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
-from typing import cast
 from unittest.mock import Mock, patch
 
 import pytest
@@ -66,10 +66,12 @@ class TestTokenGenerator:
 
     @classmethod
     def create(
-        cls, expiry_seconds: int = 60, permissions: list[Permission] = Permission.max()
+        cls, expiry_seconds: int = 60, permissions: list[Permission] | None = None
     ) -> TokenGenerator:
         with open(TEST_EDDSA_PRIVKEY_PATH) as f:
             key = SecretKey(TEST_EDDSA_KID, f.read())
+        if permissions is None:
+            permissions = Permission.max()
         return TokenGenerator(key, expiry_seconds, permissions)
 
     @classmethod
@@ -106,7 +108,7 @@ class Server:
                 response = pool.request("GET", "/health", timeout=0.1)
                 if response.status == 200:
                     return
-            except Exception:
+            except urllib3.exceptions.HTTPError:
                 pass
             time.sleep(sleep_seconds)
 
@@ -134,7 +136,7 @@ class Server:
         self._tempdir = tempfile.mkdtemp()
 
         # this messy format is how Figment supports map structures in env variables
-        env_key_map = f'{{{TEST_EDDSA_KID}={{key_files=["{TEST_EDDSA_PUBKEY_PATH}"],max_permissions=["object.read","object.write","object.delete"]}}}}'  # noqa: E501
+        env_key_map = f'{{{TEST_EDDSA_KID}={{key_files=["{TEST_EDDSA_PUBKEY_PATH}"],max_permissions=["object.read","object.write","object.delete"]}}}}'
 
         env = {
             **os.environ,
@@ -541,11 +543,11 @@ def test_unsupported_compression(server_url: str) -> None:
     session = client.session(Usecase("test-usecase"), org=42, project=1337)
 
     with pytest.raises(ValueError, match="Invalid compression"):
-        session.put(b"test data", compress=cast(Compression, "lz4"))
+        session.put(b"test data", compress="lz4")  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="Invalid compression"):
-        session.put(b"test data", precompressed=cast(Compression, "lz4"))
+        session.put(b"test data", precompressed="lz4")  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="Invalid compression"):
-        Usecase("test-usecase", compression=cast(Compression, "lz4"))
+        Usecase("test-usecase", compression="lz4")  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
 
 def test_precompressed_rejects_conflicting_arguments(server_url: str) -> None:
@@ -559,7 +561,7 @@ def test_precompressed_rejects_conflicting_arguments(server_url: str) -> None:
         session.put(b"test data", precompressed="none")
 
     with pytest.raises(ValueError):
-        session.put(b"test data", precompressed="brotli")  # type: ignore[arg-type]
+        session.put(b"test data", precompressed="brotli")  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
 
 def test_full_cycle_structured_key(server_url: str) -> None:
@@ -705,6 +707,7 @@ def _fetch(url: str, method: str = "GET") -> tuple[int, bytes]:
     req = urllib.request.Request(url, method=method)
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
+            assert isinstance(resp, http.client.HTTPResponse)
             return resp.status, resp.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
@@ -754,7 +757,7 @@ def test_presigned_case_insensitive_method(server_url: str) -> None:
     # Lowercase method is normalized to uppercase at runtime.
     url = session.presigned_object_url(
         "GET", "presigned-lower", duration=timedelta(hours=1)
-    )  # type: ignore[arg-type]
+    )
     status, body = _fetch(url)
 
     assert status == 200
@@ -777,7 +780,7 @@ def test_presigned_requires_token_generator(server_url: str) -> None:
 def test_presigned_rejects_unsupported_method(server_url: str) -> None:
     session = _presign_session(server_url)
     with pytest.raises(ValueError, match="unsupported pre-signed method"):
-        session.presigned_object_url("PUT", "whatever", duration=timedelta(hours=1))  # type: ignore[arg-type]
+        session.presigned_object_url("PUT", "whatever", duration=timedelta(hours=1))  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
 
 def test_presigned_rejects_duration_over_max(server_url: str) -> None:
