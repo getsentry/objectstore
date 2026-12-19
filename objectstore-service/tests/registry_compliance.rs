@@ -136,6 +136,36 @@ mod in_memory {
     legacy_compliance_tests!(InMemoryRegistry::new());
 }
 
+/// Runs against the Bigtable emulator, which CI starts automatically. Locally, start it
+/// with `devservices up --mode=full`.
+mod bigtable {
+    use std::time::Duration;
+
+    use objectstore_service::backend::bigtable::{
+        BigTableBackend, BigTableConfig, BigtableRegistry,
+    };
+    use objectstore_service::change_stream::ChangeStreamFactory;
+
+    async fn connect() -> BigtableRegistry {
+        let config = BigTableConfig {
+            endpoint: Some("localhost:8086".into()),
+            project_id: "testing".into(),
+            instance_name: "objectstore".into(),
+            table_name: "objectstore".into(),
+            connections: None,
+            rpc_timeout: Duration::from_secs(2),
+            cogs: None,
+        };
+        let backend = BigTableBackend::new(config, &ChangeStreamFactory::default())
+            .await
+            .expect("connect to the Bigtable emulator");
+        BigtableRegistry::new(backend)
+    }
+
+    registry_compliance_tests!(connect().await);
+    legacy_compliance_tests!(connect().await);
+}
+
 fn context() -> ObjectContext {
     ObjectContext {
         usecase: "testing".parse().unwrap(),

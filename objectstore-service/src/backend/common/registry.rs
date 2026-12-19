@@ -66,6 +66,7 @@ use objectstore_types::time::Timestamp;
 use crate::change_stream::ChangeStreamError;
 use crate::id::{ObjectId, StoragePath};
 
+pub use crate::backend::bigtable::BigtableRegistry;
 pub use crate::backend::in_memory::InMemoryRegistry;
 
 /// Unix timestamp of the [`TimeBasedId`] epoch, 2026-01-01T00:00:00Z, in milliseconds.
