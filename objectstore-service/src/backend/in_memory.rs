@@ -20,9 +20,9 @@ use futures_util::TryStreamExt;
 use objectstore_types::metadata::Metadata;
 
 use crate::backend::common::registry::{
-    self, EntryPayload, MetaRead, ObjectRead, ObjectRegistry, ObservedVersion, OperationResult,
-    Patch, RegistryError, RegistryErrorKind, RegistryKey, RegistryRead, RegistryResult,
-    TimeBasedId, Update, WriteEntry,
+    self, EntryPayload, MetaRead, ObjectEntry, ObjectRead, ObjectRegistry, ObservedVersion,
+    OperationResult, Patch, RegistryKey, RegistryRead, RegistryResult, TimeBasedId, Update,
+    WriteEntry,
 };
 use crate::backend::common::{
     self, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, PutResponse,
@@ -871,13 +871,6 @@ impl InMemoryRegistry {
         self
     }
 
-    /// Stores `entry` under `key` directly, bypassing the CAS protocol and change stream.
-    ///
-    /// Lets tests set up states the protocol can't produce, such as legacy entries.
-    pub fn insert(&self, key: RegistryKey, entry: registry::Entry<ObservedVersion, Bytes>) {
-        self.entries.lock().unwrap().insert(key, entry);
-    }
-
     /// Read an entry from the store. The `inline` argument allows [`Self::get_entry`] and
     /// [`Self::get_entry_with_payload`] to omit or include inlined payload data.
     fn read<P>(&self, key: &RegistryKey, inline: impl FnOnce(&Bytes) -> P) -> RegistryRead<P> {
@@ -904,7 +897,7 @@ impl InMemoryRegistry {
     /// Reports the `commit_*` record for an applied `write`.
     async fn commit_write(&self, key: &RegistryKey, write: &WriteEntry) {
         let order = RecordOrder::Versioned(write.version);
-        let size = stored_size(&write.payload) as u64;
+        let size = stored_size(&stored_entry(write).payload) as u64;
         self.change_stream
             .commit_write(key.as_storage_path(), order, size, write.expiry)
             .await;
@@ -923,6 +916,24 @@ impl InMemoryRegistry {
             entries.insert(key.clone(), stored_entry(write));
         }
         applies
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+#[async_trait::async_trait]
+impl registry::TestRegistry for InMemoryRegistry {
+    async fn insert_legacy(
+        &self,
+        key: &RegistryKey,
+        expiry: Option<registry::ExpirationTime>,
+        payload: EntryPayload<Bytes>,
+    ) {
+        let entry = registry::Entry {
+            expiry,
+            version: ObservedVersion::Legacy,
+            payload: stored_payload(payload, expiry),
+        };
+        self.entries.lock().unwrap().insert(key.clone(), entry);
     }
 }
 
@@ -970,14 +981,9 @@ impl ObjectRegistry for InMemoryRegistry {
     async fn compare_and_update(
         &self,
         key: &RegistryKey,
-        observed: &ObjectRead,
+        observed: &ObjectEntry,
         update: &Update,
     ) -> RegistryResult<OperationResult> {
-        let RegistryRead::Exists(observed) = observed else {
-            return Err(invalid_request(
-                "compare_and_update requires an existing entry",
-            ));
-        };
         let observed_metageneration = match &observed.version {
             ObservedVersion::Legacy => TimeBasedId::ZERO,
             ObservedVersion::V(version) => version.metageneration,
@@ -1035,7 +1041,8 @@ impl ObjectRegistry for InMemoryRegistry {
             };
             match &stored.version {
                 // Apply the write if the stored metageneration matches ours (we are a
-                // retry).
+                // retry). This takes precedence over the redirect check below: a matching
+                // redirect is one this write already stored.
                 ObservedVersion::V(version)
                     if version.metageneration == write.version.metageneration =>
                 {
@@ -1080,8 +1087,23 @@ fn stored_entry(write: &WriteEntry) -> StoredEntry {
     registry::Entry {
         expiry: write.expiry,
         version: ObservedVersion::V(write.version),
-        payload: map_payload(&write.payload, Bytes::clone),
+        payload: stored_payload(map_payload(&write.payload, Bytes::clone), write.expiry),
     }
+}
+
+/// Returns `payload` as stored under `expiry`.
+///
+/// Inline metadata takes the entry's expiry as `time_expires` and the inline payload's
+/// length as `size`, as described on [`EntryPayload::Inline`].
+fn stored_payload(
+    mut payload: EntryPayload<Bytes>,
+    expiry: Option<registry::ExpirationTime>,
+) -> EntryPayload<Bytes> {
+    if let EntryPayload::Inline(metadata, bytes) = &mut payload {
+        metadata.time_expires = expiry;
+        metadata.size = Some(bytes.len());
+    }
+    payload
 }
 
 fn map_payload<P, Q>(payload: &EntryPayload<P>, inline: impl FnOnce(&P) -> Q) -> EntryPayload<Q> {
@@ -1096,10 +1118,6 @@ fn map_payload<P, Q>(payload: &EntryPayload<P>, inline: impl FnOnce(&P) -> Q) ->
             EntryPayload::UploadSessionConsumptionMarker(*by)
         }
     }
-}
-
-fn invalid_request(message: &'static str) -> RegistryError {
-    RegistryError::new(RegistryErrorKind::Failure, message)
 }
 
 #[cfg(test)]
@@ -1809,12 +1827,19 @@ mod registry_tests {
     use objectstore_types::time::Timestamp;
 
     use super::*;
-    use crate::backend::common::registry::{Entry, Version};
+    use crate::backend::common::registry::{Entry, RegistryErrorKind, Version};
     use crate::change_stream::testing::{Record, RecordingStream};
     use crate::id::{ObjectContext, ObjectId};
 
     fn now() -> Timestamp {
         Timestamp::from_unix_secs(1_700_000_000).unwrap()
+    }
+
+    async fn read_entry(registry: &InMemoryRegistry, key: &RegistryKey) -> ObjectEntry {
+        match registry.get_entry_with_payload(key).await.unwrap() {
+            RegistryRead::Exists(entry) => entry,
+            RegistryRead::NotFound => panic!("expected an entry for {key:?}"),
+        }
     }
 
     fn make_key() -> RegistryKey {
@@ -1945,7 +1970,7 @@ mod registry_tests {
         );
 
         let key = insert_legacy(&registry);
-        let observed = registry.get_entry_with_payload(&key).await.unwrap();
+        let observed = read_entry(&registry, &key).await;
         let update = Update {
             version: version(10, 11),
             patch: Patch::SetExpiry(now() + Duration::from_secs(60)),
@@ -1964,7 +1989,7 @@ mod registry_tests {
                 .await,
         );
 
-        let observed = registry.get_entry_with_payload(&key).await.unwrap();
+        let observed = read_entry(&registry, &key).await;
         let expiry = now() + Duration::from_secs(60);
         let update = Update {
             version: version(10, 12),
@@ -1978,15 +2003,6 @@ mod registry_tests {
             patch: Patch::SetExpiry(expiry),
         };
         assert_rejected(registry.compare_and_update(&key, &observed, &stale).await);
-
-        // Updates never create entries.
-        let result = registry
-            .compare_and_update(&key, &RegistryRead::NotFound, &update)
-            .await;
-        assert!(
-            matches!(&result, Err(e) if e.kind() == RegistryErrorKind::Failure),
-            "{result:?}"
-        );
     }
 
     #[tokio::test]
@@ -2034,8 +2050,13 @@ mod registry_tests {
         (registry, stream)
     }
 
+    /// The stored size of an inline entry with default metadata, no expiry, and `payload`.
     fn inline_size(payload: &str) -> u64 {
-        (json_len(&Metadata::default()) + payload.len()) as u64
+        let metadata = Metadata {
+            size: Some(payload.len()),
+            ..Metadata::default()
+        };
+        (json_len(&metadata) + payload.len()) as u64
     }
 
     /// The `begin_write` record the registry reports for `write` under `key`.
@@ -2075,7 +2096,7 @@ mod registry_tests {
             ]
         );
 
-        let observed = registry.get_entry_with_payload(&key).await.unwrap();
+        let observed = read_entry(&registry, &key).await;
         let expiry = now() + Duration::from_secs(60);
         let update = Update {
             version: version(10, 12),
