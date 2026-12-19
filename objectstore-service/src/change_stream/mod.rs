@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use objectstore_types::time::Timestamp;
 
 use crate::backend::common::registry::Version;
-use crate::id::ObjectId;
+use crate::id::AsStoragePath;
 
 #[cfg(feature = "storage-cogs")]
 mod cost_tracker;
@@ -83,7 +83,11 @@ fn default_sample_rate() -> f64 {
     1.0
 }
 
-/// Publishes the changes a single backend makes to the objects it stores.
+/// Publishes the changes a single backend makes to the entries it stores.
+///
+/// Every change names the [`AsStoragePath`] the backend touched. Its [`Namespace`](crate::id::Namespace)
+/// tells an object apart from internal entries kept for the same ID, such as resumable upload
+/// markers.
 ///
 /// Backends call `begin_*` before a storage operation that creates data or extends its
 /// lifetime, and `commit_*` after a storage operation succeeds. A failed `begin_*` fails
@@ -105,52 +109,52 @@ fn default_sample_rate() -> f64 {
 /// See [module docs](self).
 #[async_trait::async_trait]
 pub trait ChangeStream: fmt::Debug + Send + Sync + 'static {
-    /// Announces that `id` is about to be written. Used for new writes and overwrites.
+    /// Announces that `path` is about to be written. Used for new writes and overwrites.
     async fn begin_write(
         &self,
-        id: &ObjectId,
+        path: AsStoragePath<'_>,
         order: RecordOrder,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
-        let _ = (id, order, expires_at);
+        let _ = (path, order, expires_at);
         Ok(())
     }
 
-    /// Reports that `id` now occupies `size` bytes. Used for new writes and overwrites.
+    /// Reports that `path` now occupies `size` bytes. Used for new writes and overwrites.
     async fn commit_write(
         &self,
-        id: &ObjectId,
+        path: AsStoragePath<'_>,
         order: RecordOrder,
         size: u64,
         expires_at: Option<Timestamp>,
     ) {
-        let _ = (id, order, size, expires_at);
+        let _ = (path, order, size, expires_at);
     }
 
-    /// Announces that `id`'s expiration is about to move out to `expires_at`.
+    /// Announces that `path`'s expiration is about to move out to `expires_at`.
     async fn begin_update(
         &self,
-        id: &ObjectId,
+        path: AsStoragePath<'_>,
         order: RecordOrder,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
-        let _ = (id, order, expires_at);
+        let _ = (path, order, expires_at);
         Ok(())
     }
 
-    /// Reports that `id`'s expiration moved, with its stored size unchanged.
+    /// Reports that `path`'s expiration moved, with its stored size unchanged.
     async fn commit_update(
         &self,
-        id: &ObjectId,
+        path: AsStoragePath<'_>,
         order: RecordOrder,
         expires_at: Option<Timestamp>,
     ) {
-        let _ = (id, order, expires_at);
+        let _ = (path, order, expires_at);
     }
 
-    /// Reports that `id` was deleted explicitly. Does not account for automatic GC.
-    async fn commit_delete(&self, id: &ObjectId, order: RecordOrder) {
-        let _ = (id, order);
+    /// Reports that `path` was deleted explicitly. Does not account for automatic GC.
+    async fn commit_delete(&self, path: AsStoragePath<'_>, order: RecordOrder) {
+        let _ = (path, order);
     }
 
     /// Blocks until reported records have been delivered, or `timeout` elapses.
@@ -227,42 +231,47 @@ impl WriteOnceStream {
     /// See [`ChangeStream::begin_write`].
     pub async fn begin_write(
         &self,
-        id: &ObjectId,
+        path: AsStoragePath<'_>,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
         self.0
-            .begin_write(id, RecordOrder::WriteOnce, expires_at)
+            .begin_write(path, RecordOrder::WriteOnce, expires_at)
             .await
     }
 
     /// See [`ChangeStream::commit_write`].
-    pub async fn commit_write(&self, id: &ObjectId, size: u64, expires_at: Option<Timestamp>) {
+    pub async fn commit_write(
+        &self,
+        path: AsStoragePath<'_>,
+        size: u64,
+        expires_at: Option<Timestamp>,
+    ) {
         self.0
-            .commit_write(id, RecordOrder::WriteOnce, size, expires_at)
+            .commit_write(path, RecordOrder::WriteOnce, size, expires_at)
             .await
     }
 
     /// See [`ChangeStream::begin_update`].
     pub async fn begin_update(
         &self,
-        id: &ObjectId,
+        path: AsStoragePath<'_>,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
         self.0
-            .begin_update(id, RecordOrder::WriteOnce, expires_at)
+            .begin_update(path, RecordOrder::WriteOnce, expires_at)
             .await
     }
 
     /// See [`ChangeStream::commit_update`].
-    pub async fn commit_update(&self, id: &ObjectId, expires_at: Option<Timestamp>) {
+    pub async fn commit_update(&self, path: AsStoragePath<'_>, expires_at: Option<Timestamp>) {
         self.0
-            .commit_update(id, RecordOrder::WriteOnce, expires_at)
+            .commit_update(path, RecordOrder::WriteOnce, expires_at)
             .await
     }
 
     /// See [`ChangeStream::commit_delete`].
-    pub async fn commit_delete(&self, id: &ObjectId) {
-        self.0.commit_delete(id, RecordOrder::WriteOnce).await
+    pub async fn commit_delete(&self, path: AsStoragePath<'_>) {
+        self.0.commit_delete(path, RecordOrder::WriteOnce).await
     }
 
     /// Drains the stream, bounded by [`FLUSH_TIMEOUT`].
@@ -294,42 +303,47 @@ impl UnversionedStream {
     /// See [`ChangeStream::begin_write`].
     pub async fn begin_write(
         &self,
-        id: &ObjectId,
+        path: AsStoragePath<'_>,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
         self.0
-            .begin_write(id, RecordOrder::Unversioned, expires_at)
+            .begin_write(path, RecordOrder::Unversioned, expires_at)
             .await
     }
 
     /// See [`ChangeStream::commit_write`].
-    pub async fn commit_write(&self, id: &ObjectId, size: u64, expires_at: Option<Timestamp>) {
+    pub async fn commit_write(
+        &self,
+        path: AsStoragePath<'_>,
+        size: u64,
+        expires_at: Option<Timestamp>,
+    ) {
         self.0
-            .commit_write(id, RecordOrder::Unversioned, size, expires_at)
+            .commit_write(path, RecordOrder::Unversioned, size, expires_at)
             .await
     }
 
     /// See [`ChangeStream::begin_update`].
     pub async fn begin_update(
         &self,
-        id: &ObjectId,
+        path: AsStoragePath<'_>,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
         self.0
-            .begin_update(id, RecordOrder::Unversioned, expires_at)
+            .begin_update(path, RecordOrder::Unversioned, expires_at)
             .await
     }
 
     /// See [`ChangeStream::commit_update`].
-    pub async fn commit_update(&self, id: &ObjectId, expires_at: Option<Timestamp>) {
+    pub async fn commit_update(&self, path: AsStoragePath<'_>, expires_at: Option<Timestamp>) {
         self.0
-            .commit_update(id, RecordOrder::Unversioned, expires_at)
+            .commit_update(path, RecordOrder::Unversioned, expires_at)
             .await
     }
 
     /// See [`ChangeStream::commit_delete`].
-    pub async fn commit_delete(&self, id: &ObjectId) {
-        self.0.commit_delete(id, RecordOrder::Unversioned).await
+    pub async fn commit_delete(&self, path: AsStoragePath<'_>) {
+        self.0.commit_delete(path, RecordOrder::Unversioned).await
     }
 }
 
@@ -349,56 +363,56 @@ impl VersionedStream {
     /// See [`ChangeStream::begin_write`].
     pub async fn begin_write(
         &self,
-        id: &ObjectId,
+        path: AsStoragePath<'_>,
         version: Version,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
         self.0
-            .begin_write(id, RecordOrder::Versioned(version), expires_at)
+            .begin_write(path, RecordOrder::Versioned(version), expires_at)
             .await
     }
 
     /// See [`ChangeStream::commit_write`].
     pub async fn commit_write(
         &self,
-        id: &ObjectId,
+        path: AsStoragePath<'_>,
         version: Version,
         size: u64,
         expires_at: Option<Timestamp>,
     ) {
         self.0
-            .commit_write(id, RecordOrder::Versioned(version), size, expires_at)
+            .commit_write(path, RecordOrder::Versioned(version), size, expires_at)
             .await
     }
 
     /// See [`ChangeStream::begin_update`].
     pub async fn begin_update(
         &self,
-        id: &ObjectId,
+        path: AsStoragePath<'_>,
         version: Version,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
         self.0
-            .begin_update(id, RecordOrder::Versioned(version), expires_at)
+            .begin_update(path, RecordOrder::Versioned(version), expires_at)
             .await
     }
 
     /// See [`ChangeStream::commit_update`].
     pub async fn commit_update(
         &self,
-        id: &ObjectId,
+        path: AsStoragePath<'_>,
         version: Version,
         expires_at: Option<Timestamp>,
     ) {
         self.0
-            .commit_update(id, RecordOrder::Versioned(version), expires_at)
+            .commit_update(path, RecordOrder::Versioned(version), expires_at)
             .await
     }
 
     /// See [`ChangeStream::commit_delete`].
-    pub async fn commit_delete(&self, id: &ObjectId, version: Version) {
+    pub async fn commit_delete(&self, path: AsStoragePath<'_>, version: Version) {
         self.0
-            .commit_delete(id, RecordOrder::Versioned(version))
+            .commit_delete(path, RecordOrder::Versioned(version))
             .await
     }
 
@@ -417,8 +431,8 @@ impl ChangeStream for NoopStream {
     async fn join(&self, _timeout: Duration) {}
 }
 
-/// Reads a scope value off `id` as an integer, if present and well-formed.
+/// Reads a scope value off `path` as an integer, if present and well-formed.
 #[cfg(feature = "storage-cogs")]
-fn scope_id(id: &ObjectId, scope: &str) -> Option<u64> {
-    id.scopes().get_value(scope)?.parse().ok()
+fn scope_id(path: AsStoragePath<'_>, scope: &str) -> Option<u64> {
+    path.id().scopes().get_value(scope)?.parse().ok()
 }
