@@ -4,7 +4,6 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::num::NonZeroU64;
-use std::sync::Arc;
 use std::time::Duration;
 use std::{fmt, io};
 
@@ -24,9 +23,7 @@ use crate::backend::common::{
     self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
     SetExpiryResponse,
 };
-use crate::change_stream::{
-    ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
-};
+use crate::change_stream::{ChangeStreamFactory, CostTrackerStreamConfig, WriteOnceStream};
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session, UploadProgress};
@@ -443,7 +440,7 @@ pub struct GcsBackend {
     bucket: String,
     token_provider: Option<PrefetchingTokenProvider>,
 
-    change_stream: Arc<dyn ChangeStream>,
+    change_stream: WriteOnceStream,
 }
 
 impl GcsBackend {
@@ -455,7 +452,7 @@ impl GcsBackend {
             tcp_user_timeout,
             cogs,
         } = config;
-        let change_stream = streams.build(cogs.as_ref());
+        let change_stream = WriteOnceStream::new(streams.build(cogs.as_ref()));
 
         let token_provider = if endpoint.is_none() {
             Some(PrefetchingTokenProvider::gcp_auth(TOKEN_SCOPES).await?)
@@ -667,7 +664,7 @@ impl GcsBackend {
         .await
     }
 
-    /// Reports a committed object write to the [`ChangeStream`].
+    /// Reports a committed object write to the [`ChangeStream`](crate::change_stream::ChangeStream).
     async fn report_object_write(
         &self,
         id: &ObjectId,
@@ -1305,7 +1302,7 @@ impl Backend for GcsBackend {
     }
 
     async fn join(&self) {
-        flush_change_stream(&self.change_stream).await;
+        self.change_stream.flush().await;
     }
 }
 

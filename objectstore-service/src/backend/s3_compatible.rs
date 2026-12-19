@@ -1,7 +1,6 @@
 //! S3-compatible backend with generic protocol support.
 
 use std::error::Error as StdError;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::{fmt, io};
@@ -19,9 +18,7 @@ use crate::backend::common::{
     self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, MetadataResponse, PutResponse,
     SetExpiryResponse,
 };
-use crate::change_stream::{
-    ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
-};
+use crate::change_stream::{ChangeStreamFactory, CostTrackerStreamConfig, WriteOnceStream};
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::id::ObjectId;
 use crate::stream::{ClientStream, counting_stream};
@@ -144,7 +141,7 @@ pub struct S3CompatibleBackend<T> {
 
     token_provider: Option<T>,
 
-    change_stream: Arc<dyn ChangeStream>,
+    change_stream: WriteOnceStream,
 }
 
 impl<T> S3CompatibleBackend<T> {
@@ -173,7 +170,7 @@ impl<T> S3CompatibleBackend<T> {
             endpoint,
             bucket,
             token_provider,
-            change_stream: streams.build(cogs.as_ref()),
+            change_stream: WriteOnceStream::new(streams.build(cogs.as_ref())),
         }
     }
 
@@ -543,7 +540,7 @@ impl<T: TokenProvider> Backend for S3CompatibleBackend<T> {
     }
 
     async fn join(&self) {
-        flush_change_stream(&self.change_stream).await;
+        self.change_stream.flush().await;
     }
 }
 

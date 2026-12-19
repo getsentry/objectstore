@@ -20,7 +20,7 @@ use crate::backend::common::{
     self, DeleteResponse, ExpiryUpdate, GetResponse, HighVolumeBackend, PutResponse,
     SetExpiryResponse, TieredGet, TieredMetadata, TieredUpdate, TieredWrite, Tombstone,
 };
-use crate::change_stream::{ChangeStream, NoopStream, flush_change_stream};
+use crate::change_stream::{ChangeStream, NoopStream, UnversionedStream, WriteOnceStream};
 use crate::error::{ErrorKind, Result};
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session, UploadProgress};
@@ -78,7 +78,8 @@ pub struct InMemoryBackend {
     store: Arc<Mutex<Store>>,
     resumable_store: Arc<Mutex<ResumableStore>>,
     upload_markers: Arc<Mutex<HashMap<ObjectId, Timestamp>>>,
-    change_stream: Arc<dyn ChangeStream>,
+    write_once_stream: WriteOnceStream,
+    unversioned_stream: UnversionedStream,
 }
 
 impl InMemoryBackend {
@@ -89,7 +90,8 @@ impl InMemoryBackend {
             store: Arc::new(Mutex::new(HashMap::new())),
             resumable_store: Arc::new(Mutex::new(HashMap::new())),
             upload_markers: Arc::new(Mutex::new(HashMap::new())),
-            change_stream: Arc::new(NoopStream),
+            write_once_stream: WriteOnceStream::new(Arc::new(NoopStream)),
+            unversioned_stream: UnversionedStream::new(Arc::new(NoopStream)),
         }
     }
 
@@ -105,15 +107,18 @@ impl InMemoryBackend {
 
     /// Publishes this backend's changes to `change_stream`.
     pub fn with_change_stream(mut self, change_stream: Arc<dyn ChangeStream>) -> Self {
-        self.change_stream = change_stream;
+        self.write_once_stream = WriteOnceStream::new(change_stream.clone());
+        self.unversioned_stream = UnversionedStream::new(change_stream);
         self
     }
 
     /// Applies `extend` to `id`'s entry, calling [`ChangeStream::begin_update`] first.
     ///
     /// Like a conditional write, this is rejected if the entry changed in the meantime.
+    /// `caller` picks the stream the change is reported to.
     async fn update_expiry(
         &self,
+        caller: Caller,
         id: &ObjectId,
         access_time: Timestamp,
         extend: impl Fn(&mut StoreEntry) -> Result<ExpiryOutcome> + Send + Sync,
@@ -133,7 +138,18 @@ impl InMemoryBackend {
         let ExpiryOutcome::Extended(expire_at) = outcome else {
             return Ok(outcome.response());
         };
-        self.change_stream.begin_update(id, Some(expire_at)).await?;
+        match caller {
+            Caller::Backend => {
+                self.write_once_stream
+                    .begin_update(id, Some(expire_at))
+                    .await?
+            }
+            Caller::HighVolumeBackend => {
+                self.unversioned_stream
+                    .begin_update(id, Some(expire_at))
+                    .await?
+            }
+        }
 
         {
             let mut store = self.store.lock().unwrap();
@@ -144,7 +160,18 @@ impl InMemoryBackend {
                 _ => return Ok(SetExpiryResponse::Rejected),
             }
         }
-        self.change_stream.commit_update(id, Some(expire_at)).await;
+        match caller {
+            Caller::Backend => {
+                self.write_once_stream
+                    .commit_update(id, Some(expire_at))
+                    .await
+            }
+            Caller::HighVolumeBackend => {
+                self.unversioned_stream
+                    .commit_update(id, Some(expire_at))
+                    .await
+            }
+        }
         Ok(outcome.response())
     }
 
@@ -188,14 +215,14 @@ impl super::common::Backend for InMemoryBackend {
         stream: ClientStream,
         _access_time: Timestamp,
     ) -> Result<PutResponse> {
-        self.change_stream
+        self.write_once_stream
             .begin_write(id, metadata.time_expires)
             .await?;
         let bytes: BytesMut = stream.try_collect().await?;
         let entry = StoreEntry::Object(metadata.clone(), bytes.freeze());
         let size = entry.stored_size();
         self.store.lock().unwrap().insert(id.clone(), entry);
-        self.change_stream
+        self.write_once_stream
             .commit_write(id, size as u64, metadata.time_expires)
             .await;
         Ok(())
@@ -241,7 +268,7 @@ impl super::common::Backend for InMemoryBackend {
         target: ExpiryUpdate,
         access_time: Timestamp,
     ) -> Result<SetExpiryResponse> {
-        self.update_expiry(id, access_time, |entry| match entry {
+        self.update_expiry(Caller::Backend, id, access_time, |entry| match entry {
             StoreEntry::Object(metadata, _) => extend_object_expiry(metadata, target, access_time),
             StoreEntry::Tombstone(_) => Ok(ExpiryOutcome::Rejected),
         })
@@ -254,7 +281,7 @@ impl super::common::Backend for InMemoryBackend {
         _access_time: Timestamp,
     ) -> Result<DeleteResponse> {
         if self.store.lock().unwrap().remove(id).is_some() {
-            self.change_stream.commit_delete(id).await;
+            self.write_once_stream.commit_delete(id).await;
         }
         Ok(())
     }
@@ -265,7 +292,7 @@ impl super::common::Backend for InMemoryBackend {
         metadata: &Metadata,
         _upload_length: NonZeroU64,
     ) -> Result<Option<BackendToken>> {
-        self.change_stream
+        self.write_once_stream
             .begin_write(id, metadata.time_expires)
             .await?;
         let token = uuid::Uuid::now_v7().to_string();
@@ -330,7 +357,7 @@ impl super::common::Backend for InMemoryBackend {
             .unwrap()
             .insert(session.object_id.clone(), entry);
 
-        self.change_stream
+        self.write_once_stream
             .commit_write(&session.object_id, size as u64, expires_at)
             .await;
         self.resumable_store
@@ -362,7 +389,7 @@ impl super::common::Backend for InMemoryBackend {
     }
 
     async fn join(&self) {
-        flush_change_stream(&self.change_stream).await;
+        self.write_once_stream.flush().await;
     }
 }
 
@@ -373,14 +400,14 @@ impl HighVolumeBackend for InMemoryBackend {
         revision: &ObjectId,
         time_expires: Timestamp,
     ) -> Result<()> {
-        self.change_stream
+        self.unversioned_stream
             .begin_write(revision, Some(time_expires))
             .await?;
         self.upload_markers
             .lock()
             .unwrap()
             .insert(revision.clone(), time_expires);
-        self.change_stream
+        self.unversioned_stream
             .commit_write(revision, 1, Some(time_expires))
             .await;
         Ok(())
@@ -407,7 +434,7 @@ impl HighVolumeBackend for InMemoryBackend {
             .remove(revision)
             .is_some_and(|expiry| expiry >= access_time);
         if deleted {
-            self.change_stream.commit_delete(revision).await;
+            self.unversioned_stream.commit_delete(revision).await;
         }
         Ok(deleted)
     }
@@ -419,7 +446,7 @@ impl HighVolumeBackend for InMemoryBackend {
         payload: Bytes,
         access_time: Timestamp,
     ) -> Result<Option<Tombstone>> {
-        self.change_stream
+        self.unversioned_stream
             .begin_write(id, metadata.time_expires)
             .await?;
         let (size, expires_at) = {
@@ -439,7 +466,7 @@ impl HighVolumeBackend for InMemoryBackend {
             (size, expires_at)
         };
 
-        self.change_stream
+        self.unversioned_stream
             .commit_write(id, size as u64, expires_at)
             .await;
         Ok(None)
@@ -506,7 +533,7 @@ impl HighVolumeBackend for InMemoryBackend {
         };
 
         if removed {
-            self.change_stream.commit_delete(id).await;
+            self.unversioned_stream.commit_delete(id).await;
         }
         Ok(None)
     }
@@ -519,14 +546,16 @@ impl HighVolumeBackend for InMemoryBackend {
         access_time: Timestamp,
     ) -> Result<SetExpiryResponse> {
         let TieredUpdate::SetExpiry(expiry_target) = update;
-        self.update_expiry(id, access_time, |entry| match (entry, current) {
-            (StoreEntry::Object(metadata, _), None) => {
-                extend_object_expiry(metadata, expiry_target, access_time)
+        self.update_expiry(Caller::HighVolumeBackend, id, access_time, |entry| {
+            match (entry, current) {
+                (StoreEntry::Object(metadata, _), None) => {
+                    extend_object_expiry(metadata, expiry_target, access_time)
+                }
+                (StoreEntry::Tombstone(t), Some(target)) if t.target == *target => {
+                    extend_expiry(&mut t.time_expires, expiry_target, None, access_time)
+                }
+                _ => Ok(ExpiryOutcome::Rejected),
             }
-            (StoreEntry::Tombstone(t), Some(target)) if t.target == *target => {
-                extend_expiry(&mut t.time_expires, expiry_target, None, access_time)
-            }
-            _ => Ok(ExpiryOutcome::Rejected),
         })
         .await
     }
@@ -540,12 +569,12 @@ impl HighVolumeBackend for InMemoryBackend {
     ) -> Result<bool> {
         match &write {
             TieredWrite::Tombstone(tombstone) => {
-                self.change_stream
+                self.unversioned_stream
                     .begin_write(id, tombstone.time_expires)
                     .await?;
             }
             TieredWrite::Object(metadata, _) => {
-                self.change_stream
+                self.unversioned_stream
                     .begin_write(id, metadata.time_expires)
                     .await?;
             }
@@ -583,12 +612,12 @@ impl HighVolumeBackend for InMemoryBackend {
         };
 
         if let Some((size, expires_at)) = written {
-            self.change_stream
+            self.unversioned_stream
                 .commit_write(id, size as u64, expires_at)
                 .await;
         }
         if deleted {
-            self.change_stream.commit_delete(id).await;
+            self.unversioned_stream.commit_delete(id).await;
         }
 
         Ok(matches)
@@ -616,6 +645,18 @@ fn matches_redirect(
             Some(target) => tombstone.target == *target && !tombstone.is_expired(now),
         },
     }
+}
+
+/// The trait whose method is calling a helper shared between them.
+///
+/// Decides which stream the helper reports to, since each trait's keys are ordered
+/// differently.
+#[derive(Clone, Copy, Debug)]
+enum Caller {
+    /// A [`HighVolumeBackend`] method. Reports to the [`UnversionedStream`].
+    HighVolumeBackend,
+    /// A [`Backend`](super::common::Backend) method. Reports to the [`WriteOnceStream`].
+    Backend,
 }
 
 /// What [`extend_expiry`] did to an entry's deadline.

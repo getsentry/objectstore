@@ -4,6 +4,13 @@
 //! the service describes where those records go with a [`CostTrackerConfig`], shared by
 //! every backend. [`ChangeStreamFactory`] pairs the two into a [`ChangeStream`].
 //!
+//! Backends wrap that stream on construction in a handle that fixes the [`RecordOrder`]
+//! of what they report: a [`WriteOnceStream`] for their
+//! [`Backend`](crate::backend::common::Backend) operations, an [`UnversionedStream`] if
+//! they implement [`HighVolumeBackend`](crate::backend::common::HighVolumeBackend), and a
+//! [`VersionedStream`] if they implement
+//! [`ObjectRegistry`](crate::backend::common::registry::ObjectRegistry).
+//!
 //! Behind the `storage-cogs` feature. Without it every backend gets a [`NoopStream`] and
 //! the transport is left out of the binary.
 
@@ -15,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use objectstore_types::time::Timestamp;
 
+use crate::backend::common::registry::Version;
 use crate::id::ObjectId;
 
 #[cfg(feature = "storage-cogs")]
@@ -89,6 +97,11 @@ fn default_sample_rate() -> f64 {
 /// Consider spawning and independent task or using a queue in your implementation of the
 /// methods if you only need best-effort delivery.
 ///
+/// Every method but [`join`](Self::join) takes a [`RecordOrder`] that tells consumers how
+/// to order the records reported for each key. Backends don't pick one per call: they
+/// report through a [`WriteOnceStream`], [`VersionedStream`], or [`UnversionedStream`],
+/// which supplies it.
+///
 /// See [module docs](self).
 #[async_trait::async_trait]
 pub trait ChangeStream: fmt::Debug + Send + Sync + 'static {
@@ -96,35 +109,48 @@ pub trait ChangeStream: fmt::Debug + Send + Sync + 'static {
     async fn begin_write(
         &self,
         id: &ObjectId,
+        order: RecordOrder,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
-        let _ = (id, expires_at);
+        let _ = (id, order, expires_at);
         Ok(())
     }
 
     /// Reports that `id` now occupies `size` bytes. Used for new writes and overwrites.
-    async fn commit_write(&self, id: &ObjectId, size: u64, expires_at: Option<Timestamp>) {
-        let _ = (id, size, expires_at);
+    async fn commit_write(
+        &self,
+        id: &ObjectId,
+        order: RecordOrder,
+        size: u64,
+        expires_at: Option<Timestamp>,
+    ) {
+        let _ = (id, order, size, expires_at);
     }
 
     /// Announces that `id`'s expiration is about to move out to `expires_at`.
     async fn begin_update(
         &self,
         id: &ObjectId,
+        order: RecordOrder,
         expires_at: Option<Timestamp>,
     ) -> Result<(), ChangeStreamError> {
-        let _ = (id, expires_at);
+        let _ = (id, order, expires_at);
         Ok(())
     }
 
     /// Reports that `id`'s expiration moved, with its stored size unchanged.
-    async fn commit_update(&self, id: &ObjectId, expires_at: Option<Timestamp>) {
-        let _ = (id, expires_at);
+    async fn commit_update(
+        &self,
+        id: &ObjectId,
+        order: RecordOrder,
+        expires_at: Option<Timestamp>,
+    ) {
+        let _ = (id, order, expires_at);
     }
 
     /// Reports that `id` was deleted explicitly. Does not account for automatic GC.
-    async fn commit_delete(&self, id: &ObjectId) {
-        let _ = id;
+    async fn commit_delete(&self, id: &ObjectId, order: RecordOrder) {
+        let _ = (id, order);
     }
 
     /// Blocks until reported records have been delivered, or `timeout` elapses.
@@ -135,6 +161,30 @@ pub trait ChangeStream: fmt::Debug + Send + Sync + 'static {
     /// Awaited from [`Backend::join`](crate::backend::common::Backend::join) so records
     /// reported just before shutdown are not lost.
     async fn join(&self, timeout: Duration);
+}
+
+/// How a consumer orders the [`ChangeStream`] records reported for one key.
+///
+/// Records may be delivered out of order, so consumers that derive state from them need
+/// to know how records for the same key relate to each other.
+#[derive(Clone, Copy, Debug)]
+pub enum RecordOrder {
+    /// The key is mutable. Apply its records in `(generation, metageneration)` order.
+    ///
+    /// This is the [`Version`] the change stamps on the key: the new version for writes
+    /// and deletes, and the patched version for updates.
+    Versioned(Version),
+    /// The key is written at most once, its expiry only grows, and its deletion is
+    /// final, so its records can be applied in any order.
+    ///
+    /// Long-term backends report this for the unique revision keys they store.
+    WriteOnce,
+    /// The key is mutable but its backend does not track a [`Version`] for it yet, so
+    /// consumers have no way to order its records.
+    ///
+    /// Temporary: high-volume backends report this until the transition to
+    /// `ObjectRegistry` is complete.
+    Unversioned,
 }
 
 /// Why a [`ChangeStream`] could not begin a change.
@@ -161,12 +211,201 @@ pub enum ChangeStreamError {
     Failure(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
-/// Drains `change_stream`, bounded by [`FLUSH_TIMEOUT`].
+/// Reports to a [`ChangeStream`] with [`RecordOrder::WriteOnce`].
 ///
-/// Backends call this from [`Backend::join`](crate::backend::common::Backend::join) so
-/// records reported just before shutdown are not silently lost.
-pub async fn flush_change_stream(change_stream: &Arc<dyn ChangeStream>) {
-    change_stream.join(FLUSH_TIMEOUT).await;
+/// Backends report their [`Backend`](crate::backend::common::Backend) operations through
+/// this, since every key those store is a revision that is written at most once.
+#[derive(Clone, Debug)]
+pub struct WriteOnceStream(Arc<dyn ChangeStream>);
+
+impl WriteOnceStream {
+    /// Reports to `stream`.
+    pub fn new(stream: Arc<dyn ChangeStream>) -> Self {
+        Self(stream)
+    }
+
+    /// See [`ChangeStream::begin_write`].
+    pub async fn begin_write(
+        &self,
+        id: &ObjectId,
+        expires_at: Option<Timestamp>,
+    ) -> Result<(), ChangeStreamError> {
+        self.0
+            .begin_write(id, RecordOrder::WriteOnce, expires_at)
+            .await
+    }
+
+    /// See [`ChangeStream::commit_write`].
+    pub async fn commit_write(&self, id: &ObjectId, size: u64, expires_at: Option<Timestamp>) {
+        self.0
+            .commit_write(id, RecordOrder::WriteOnce, size, expires_at)
+            .await
+    }
+
+    /// See [`ChangeStream::begin_update`].
+    pub async fn begin_update(
+        &self,
+        id: &ObjectId,
+        expires_at: Option<Timestamp>,
+    ) -> Result<(), ChangeStreamError> {
+        self.0
+            .begin_update(id, RecordOrder::WriteOnce, expires_at)
+            .await
+    }
+
+    /// See [`ChangeStream::commit_update`].
+    pub async fn commit_update(&self, id: &ObjectId, expires_at: Option<Timestamp>) {
+        self.0
+            .commit_update(id, RecordOrder::WriteOnce, expires_at)
+            .await
+    }
+
+    /// See [`ChangeStream::commit_delete`].
+    pub async fn commit_delete(&self, id: &ObjectId) {
+        self.0.commit_delete(id, RecordOrder::WriteOnce).await
+    }
+
+    /// Drains the stream, bounded by [`FLUSH_TIMEOUT`].
+    ///
+    /// Backends call this from [`Backend::join`](crate::backend::common::Backend::join) so
+    /// records reported just before shutdown are not silently lost.
+    pub async fn flush(&self) {
+        self.0.join(FLUSH_TIMEOUT).await;
+    }
+}
+
+/// Reports to a [`ChangeStream`] with [`RecordOrder::Unversioned`].
+///
+/// Backends report their [`HighVolumeBackend`](crate::backend::common::HighVolumeBackend)
+/// operations through this until those carry a [`Version`].
+///
+/// It has no `flush`: every high-volume backend is also a
+/// [`Backend`](crate::backend::common::Backend), so it flushes through the
+/// [`WriteOnceStream`] wrapping the same [`ChangeStream`].
+#[derive(Clone, Debug)]
+pub struct UnversionedStream(Arc<dyn ChangeStream>);
+
+impl UnversionedStream {
+    /// Reports to `stream`.
+    pub fn new(stream: Arc<dyn ChangeStream>) -> Self {
+        Self(stream)
+    }
+
+    /// See [`ChangeStream::begin_write`].
+    pub async fn begin_write(
+        &self,
+        id: &ObjectId,
+        expires_at: Option<Timestamp>,
+    ) -> Result<(), ChangeStreamError> {
+        self.0
+            .begin_write(id, RecordOrder::Unversioned, expires_at)
+            .await
+    }
+
+    /// See [`ChangeStream::commit_write`].
+    pub async fn commit_write(&self, id: &ObjectId, size: u64, expires_at: Option<Timestamp>) {
+        self.0
+            .commit_write(id, RecordOrder::Unversioned, size, expires_at)
+            .await
+    }
+
+    /// See [`ChangeStream::begin_update`].
+    pub async fn begin_update(
+        &self,
+        id: &ObjectId,
+        expires_at: Option<Timestamp>,
+    ) -> Result<(), ChangeStreamError> {
+        self.0
+            .begin_update(id, RecordOrder::Unversioned, expires_at)
+            .await
+    }
+
+    /// See [`ChangeStream::commit_update`].
+    pub async fn commit_update(&self, id: &ObjectId, expires_at: Option<Timestamp>) {
+        self.0
+            .commit_update(id, RecordOrder::Unversioned, expires_at)
+            .await
+    }
+
+    /// See [`ChangeStream::commit_delete`].
+    pub async fn commit_delete(&self, id: &ObjectId) {
+        self.0.commit_delete(id, RecordOrder::Unversioned).await
+    }
+}
+
+/// Reports to a [`ChangeStream`] with [`RecordOrder::Versioned`].
+///
+/// Backends report their [`ObjectRegistry`](crate::backend::common::registry::ObjectRegistry)
+/// operations through this.
+#[derive(Clone, Debug)]
+pub struct VersionedStream(Arc<dyn ChangeStream>);
+
+impl VersionedStream {
+    /// Reports to `stream`.
+    pub fn new(stream: Arc<dyn ChangeStream>) -> Self {
+        Self(stream)
+    }
+
+    /// See [`ChangeStream::begin_write`].
+    pub async fn begin_write(
+        &self,
+        id: &ObjectId,
+        version: Version,
+        expires_at: Option<Timestamp>,
+    ) -> Result<(), ChangeStreamError> {
+        self.0
+            .begin_write(id, RecordOrder::Versioned(version), expires_at)
+            .await
+    }
+
+    /// See [`ChangeStream::commit_write`].
+    pub async fn commit_write(
+        &self,
+        id: &ObjectId,
+        version: Version,
+        size: u64,
+        expires_at: Option<Timestamp>,
+    ) {
+        self.0
+            .commit_write(id, RecordOrder::Versioned(version), size, expires_at)
+            .await
+    }
+
+    /// See [`ChangeStream::begin_update`].
+    pub async fn begin_update(
+        &self,
+        id: &ObjectId,
+        version: Version,
+        expires_at: Option<Timestamp>,
+    ) -> Result<(), ChangeStreamError> {
+        self.0
+            .begin_update(id, RecordOrder::Versioned(version), expires_at)
+            .await
+    }
+
+    /// See [`ChangeStream::commit_update`].
+    pub async fn commit_update(
+        &self,
+        id: &ObjectId,
+        version: Version,
+        expires_at: Option<Timestamp>,
+    ) {
+        self.0
+            .commit_update(id, RecordOrder::Versioned(version), expires_at)
+            .await
+    }
+
+    /// See [`ChangeStream::commit_delete`].
+    pub async fn commit_delete(&self, id: &ObjectId, version: Version) {
+        self.0
+            .commit_delete(id, RecordOrder::Versioned(version))
+            .await
+    }
+
+    /// Drains the stream, bounded by [`FLUSH_TIMEOUT`].
+    pub async fn flush(&self) {
+        self.0.join(FLUSH_TIMEOUT).await;
+    }
 }
 
 /// A [`ChangeStream`] that reports nothing.
