@@ -94,9 +94,7 @@ use uuid::Uuid;
 use crate::backend::common::{
     self, Backend, DeleteResponse, ExpiryUpdate, GetResponse, PutResponse, SetExpiryResponse,
 };
-use crate::change_stream::{
-    ChangeStream, ChangeStreamFactory, CostTrackerStreamConfig, flush_change_stream,
-};
+use crate::change_stream::{ChangeStreamFactory, CostTrackerStreamConfig, WriteOnceStream};
 use crate::error::{Error, ErrorKind, Result, ResultExt as _};
 use crate::id::ObjectId;
 use crate::resumable::{BackendToken, Session};
@@ -270,7 +268,7 @@ pub struct LocalFsBackend {
     path: PathBuf,
     locks: ObjectLocks,
 
-    change_stream: Arc<dyn ChangeStream>,
+    change_stream: WriteOnceStream,
 }
 
 impl LocalFsBackend {
@@ -281,7 +279,7 @@ impl LocalFsBackend {
         Self {
             path,
             locks,
-            change_stream: streams.build(cogs.as_ref()),
+            change_stream: WriteOnceStream::new(streams.build(cogs.as_ref())),
         }
     }
 
@@ -562,7 +560,7 @@ impl Backend for LocalFsBackend {
     }
 
     async fn join(&self) {
-        flush_change_stream(&self.change_stream).await;
+        self.change_stream.flush().await;
     }
 }
 
