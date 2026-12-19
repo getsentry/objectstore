@@ -60,7 +60,7 @@ use serde::{Deserialize, Serialize};
 
 use bytes::Bytes;
 
-use objectstore_types::metadata::Metadata;
+use objectstore_types::metadata::{ExpirationPolicy, Metadata};
 use objectstore_types::time::Timestamp;
 
 use crate::change_stream::ChangeStreamError;
@@ -258,12 +258,20 @@ pub type ObjectRead = RegistryRead<Bytes>;
 /// A patch operation to be applied on a registry entry as part of an [`Update`].
 #[derive(Debug)]
 pub enum Patch {
-    /// Sets the entry's expiry to the given time. For [`EntryPayload::Inline`] entries,
-    /// this also sets the object's `Metadata::time_expires`.
+    /// Sets the entry's expiry. For [`EntryPayload::Inline`] entries, this also sets the
+    /// object's `Metadata::time_expires` and, if given, `Metadata::expiration_policy`.
     ///
-    /// The caller resolves and validates the new expiration time before building the
-    /// patch; the registry stores it as-is.
-    SetExpiry(ExpirationTime),
+    /// The caller resolves and validates both values before building the patch; the
+    /// registry stores them as-is.
+    SetExpiry {
+        /// The entry's new expiry.
+        expiry: ExpirationTime,
+        /// The object's new expiration policy, such as a TTL extended to match `expiry`.
+        ///
+        /// `None` keeps the stored policy. Ignored for entries other than
+        /// [`EntryPayload::Inline`], which store no policy.
+        expiration_policy: Option<ExpirationPolicy>,
+    },
 }
 
 /// A partial-row update to apply to a registry entry with
