@@ -141,12 +141,12 @@ impl InMemoryBackend {
         match caller {
             Caller::Backend => {
                 self.write_once_stream
-                    .begin_update(id, Some(expire_at))
+                    .begin_update(id.as_storage_path(), Some(expire_at))
                     .await?
             }
             Caller::HighVolumeBackend => {
                 self.unversioned_stream
-                    .begin_update(id, Some(expire_at))
+                    .begin_update(id.as_storage_path(), Some(expire_at))
                     .await?
             }
         }
@@ -163,12 +163,12 @@ impl InMemoryBackend {
         match caller {
             Caller::Backend => {
                 self.write_once_stream
-                    .commit_update(id, Some(expire_at))
+                    .commit_update(id.as_storage_path(), Some(expire_at))
                     .await
             }
             Caller::HighVolumeBackend => {
                 self.unversioned_stream
-                    .commit_update(id, Some(expire_at))
+                    .commit_update(id.as_storage_path(), Some(expire_at))
                     .await
             }
         }
@@ -216,14 +216,14 @@ impl super::common::Backend for InMemoryBackend {
         _access_time: Timestamp,
     ) -> Result<PutResponse> {
         self.write_once_stream
-            .begin_write(id, metadata.time_expires)
+            .begin_write(id.as_storage_path(), metadata.time_expires)
             .await?;
         let bytes: BytesMut = stream.try_collect().await?;
         let entry = StoreEntry::Object(metadata.clone(), bytes.freeze());
         let size = entry.stored_size();
         self.store.lock().unwrap().insert(id.clone(), entry);
         self.write_once_stream
-            .commit_write(id, size as u64, metadata.time_expires)
+            .commit_write(id.as_storage_path(), size as u64, metadata.time_expires)
             .await;
         Ok(())
     }
@@ -281,7 +281,9 @@ impl super::common::Backend for InMemoryBackend {
         _access_time: Timestamp,
     ) -> Result<DeleteResponse> {
         if self.store.lock().unwrap().remove(id).is_some() {
-            self.write_once_stream.commit_delete(id).await;
+            self.write_once_stream
+                .commit_delete(id.as_storage_path())
+                .await;
         }
         Ok(())
     }
@@ -293,7 +295,7 @@ impl super::common::Backend for InMemoryBackend {
         _upload_length: NonZeroU64,
     ) -> Result<Option<BackendToken>> {
         self.write_once_stream
-            .begin_write(id, metadata.time_expires)
+            .begin_write(id.as_storage_path(), metadata.time_expires)
             .await?;
         let token = uuid::Uuid::now_v7().to_string();
         let upload = ResumableUpload {
@@ -358,7 +360,7 @@ impl super::common::Backend for InMemoryBackend {
             .insert(session.object_id.clone(), entry);
 
         self.write_once_stream
-            .commit_write(&session.object_id, size as u64, expires_at)
+            .commit_write(session.object_id.as_storage_path(), size as u64, expires_at)
             .await;
         self.resumable_store
             .lock()
@@ -401,14 +403,14 @@ impl HighVolumeBackend for InMemoryBackend {
         time_expires: Timestamp,
     ) -> Result<()> {
         self.unversioned_stream
-            .begin_write(revision, Some(time_expires))
+            .begin_write(revision.as_upload_path(), Some(time_expires))
             .await?;
         self.upload_markers
             .lock()
             .unwrap()
             .insert(revision.clone(), time_expires);
         self.unversioned_stream
-            .commit_write(revision, 1, Some(time_expires))
+            .commit_write(revision.as_upload_path(), 1, Some(time_expires))
             .await;
         Ok(())
     }
@@ -434,7 +436,9 @@ impl HighVolumeBackend for InMemoryBackend {
             .remove(revision)
             .is_some_and(|expiry| expiry >= access_time);
         if deleted {
-            self.unversioned_stream.commit_delete(revision).await;
+            self.unversioned_stream
+                .commit_delete(revision.as_upload_path())
+                .await;
         }
         Ok(deleted)
     }
@@ -447,7 +451,7 @@ impl HighVolumeBackend for InMemoryBackend {
         access_time: Timestamp,
     ) -> Result<Option<Tombstone>> {
         self.unversioned_stream
-            .begin_write(id, metadata.time_expires)
+            .begin_write(id.as_storage_path(), metadata.time_expires)
             .await?;
         let (size, expires_at) = {
             let mut store = self.store.lock().unwrap();
@@ -467,7 +471,7 @@ impl HighVolumeBackend for InMemoryBackend {
         };
 
         self.unversioned_stream
-            .commit_write(id, size as u64, expires_at)
+            .commit_write(id.as_storage_path(), size as u64, expires_at)
             .await;
         Ok(None)
     }
@@ -533,7 +537,9 @@ impl HighVolumeBackend for InMemoryBackend {
         };
 
         if removed {
-            self.unversioned_stream.commit_delete(id).await;
+            self.unversioned_stream
+                .commit_delete(id.as_storage_path())
+                .await;
         }
         Ok(None)
     }
@@ -570,12 +576,12 @@ impl HighVolumeBackend for InMemoryBackend {
         match &write {
             TieredWrite::Tombstone(tombstone) => {
                 self.unversioned_stream
-                    .begin_write(id, tombstone.time_expires)
+                    .begin_write(id.as_storage_path(), tombstone.time_expires)
                     .await?;
             }
             TieredWrite::Object(metadata, _) => {
                 self.unversioned_stream
-                    .begin_write(id, metadata.time_expires)
+                    .begin_write(id.as_storage_path(), metadata.time_expires)
                     .await?;
             }
             TieredWrite::Delete => {}
@@ -613,11 +619,13 @@ impl HighVolumeBackend for InMemoryBackend {
 
         if let Some((size, expires_at)) = written {
             self.unversioned_stream
-                .commit_write(id, size as u64, expires_at)
+                .commit_write(id.as_storage_path(), size as u64, expires_at)
                 .await;
         }
         if deleted {
-            self.unversioned_stream.commit_delete(id).await;
+            self.unversioned_stream
+                .commit_delete(id.as_storage_path())
+                .await;
         }
 
         Ok(matches)

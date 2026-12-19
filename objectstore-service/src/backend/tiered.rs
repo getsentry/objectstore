@@ -28,6 +28,22 @@
 //!
 //! See `new_long_term_revision` for the key construction.
 //!
+//! ### Known Limitation: Revision Key Collisions
+//!
+//! Revision keys share the [`Namespace::Objects`](crate::id::Namespace::Objects) namespace
+//! with client keys, and their uniqueness is probabilistic. Two collisions are possible,
+//! though both require matching UUIDv7s:
+//!
+//! - A client object named `{original_key}/{uuid}` has the same storage path as the
+//!   revision `{uuid}` of `{original_key}`. The two only conflict if the high-volume and
+//!   long-term backends share physical storage or report to the same change stream
+//!   resource.
+//! - Two writes to the same key that generate the same UUID target the same blob, breaking
+//!   the assumption that each writer owns its revision.
+//!
+//! Storing revisions in a dedicated namespace would rule out the first, and writing
+//! revisions only if absent would rule out the second.
+//!
 //! ## Compare-and-Swap
 //!
 //! All mutating operations follow a common pattern of reading the current

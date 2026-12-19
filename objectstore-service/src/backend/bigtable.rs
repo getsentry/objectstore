@@ -994,7 +994,7 @@ impl Backend for BigTableBackend {
     ) -> Result<PutResponse> {
         objectstore_log::debug!("Writing to Bigtable backend");
         self.write_once_stream
-            .begin_write(id, metadata.time_expires)
+            .begin_write(id.as_storage_path(), metadata.time_expires)
             .await?;
         let path = id.as_storage_path().to_string().into_bytes();
 
@@ -1007,7 +1007,7 @@ impl Backend for BigTableBackend {
             .put_row(path, metadata.clone(), payload.into_bytes().into(), "put")
             .await?;
         self.write_once_stream
-            .commit_write(id, size, metadata.time_expires)
+            .commit_write(id.as_storage_path(), size, metadata.time_expires)
             .await;
 
         Ok(())
@@ -1062,7 +1062,9 @@ impl Backend for BigTableBackend {
 
         let path = id.as_storage_path().to_string().into_bytes();
         self.mutate(path, [delete_row_mutation()], "delete").await?;
-        self.write_once_stream.commit_delete(id).await;
+        self.write_once_stream
+            .commit_delete(id.as_storage_path())
+            .await;
 
         Ok(())
     }
@@ -1080,7 +1082,7 @@ impl HighVolumeBackend for BigTableBackend {
         time_expires: Timestamp,
     ) -> Result<()> {
         self.unversioned_stream
-            .begin_write(revision, Some(time_expires))
+            .begin_write(revision.as_upload_path(), Some(time_expires))
             .await?;
         let mutations = vec![mutation(mutation::Mutation::SetCell(mutation::SetCell {
             family_name: FAMILY_GC.to_owned(),
@@ -1092,7 +1094,7 @@ impl HighVolumeBackend for BigTableBackend {
         let size = row_size(&path, &mutations);
         self.mutate(path, mutations, "create_upload_marker").await?;
         self.unversioned_stream
-            .commit_write(revision, size, Some(time_expires))
+            .commit_write(revision.as_upload_path(), size, Some(time_expires))
             .await;
         Ok(())
     }
@@ -1132,7 +1134,9 @@ impl HighVolumeBackend for BigTableBackend {
             )
             .await?;
         if deleted {
-            self.unversioned_stream.commit_delete(revision).await;
+            self.unversioned_stream
+                .commit_delete(revision.as_upload_path())
+                .await;
         }
         Ok(deleted)
     }
@@ -1147,7 +1151,7 @@ impl HighVolumeBackend for BigTableBackend {
     ) -> Result<Option<Tombstone>> {
         objectstore_log::debug!("Conditional put to Bigtable backend");
         self.unversioned_stream
-            .begin_write(id, metadata.time_expires)
+            .begin_write(id.as_storage_path(), metadata.time_expires)
             .await?;
 
         let path = id.as_storage_path().to_string().into_bytes();
@@ -1165,7 +1169,7 @@ impl HighVolumeBackend for BigTableBackend {
 
             if write_succeeded {
                 self.unversioned_stream
-                    .commit_write(id, size, metadata.time_expires)
+                    .commit_write(id.as_storage_path(), size, metadata.time_expires)
                     .await;
                 return Ok(None);
             }
@@ -1379,7 +1383,7 @@ impl HighVolumeBackend for BigTableBackend {
         };
 
         self.unversioned_stream
-            .begin_update(id, Some(expire_at))
+            .begin_update(id.as_storage_path(), Some(expire_at))
             .await?;
         let applied = self
             .check_and_mutate(path, predicate, mutations, "set_expiry")
@@ -1387,7 +1391,7 @@ impl HighVolumeBackend for BigTableBackend {
 
         if applied {
             self.unversioned_stream
-                .commit_update(id, Some(expire_at))
+                .commit_update(id.as_storage_path(), Some(expire_at))
                 .await;
         }
 
@@ -1419,7 +1423,9 @@ impl HighVolumeBackend for BigTableBackend {
                 .await?;
 
             if deleted {
-                self.unversioned_stream.commit_delete(id).await;
+                self.unversioned_stream
+                    .commit_delete(id.as_storage_path())
+                    .await;
                 return Ok(None);
             }
 
@@ -1492,7 +1498,9 @@ impl HighVolumeBackend for BigTableBackend {
             TieredWrite::Delete => (vec![delete_row_mutation()], None),
         };
         if let Some(expires_at) = expires_at {
-            self.unversioned_stream.begin_write(id, expires_at).await?;
+            self.unversioned_stream
+                .begin_write(id.as_storage_path(), expires_at)
+                .await?;
         }
 
         let written = self
@@ -1510,11 +1518,19 @@ impl HighVolumeBackend for BigTableBackend {
             // We wrote something (the inner `expires_at` is `None` for manual GC)
             (true, Some(expires_at)) => {
                 self.unversioned_stream
-                    .commit_write(id, row_size(&path, &mutations), expires_at)
+                    .commit_write(
+                        id.as_storage_path(),
+                        row_size(&path, &mutations),
+                        expires_at,
+                    )
                     .await
             }
             // We deleted something
-            (true, None) => self.unversioned_stream.commit_delete(id).await,
+            (true, None) => {
+                self.unversioned_stream
+                    .commit_delete(id.as_storage_path())
+                    .await
+            }
         }
 
         Ok(written)
@@ -3123,6 +3139,19 @@ mod tests {
         );
         assert_eq!(records[1].op_type, OpType::Delete);
         assert_eq!(records[1].record_id, records[0].record_id);
+
+        // The marker is reported under its own path, not as an object at the revision.
+        backend
+            .put_object(
+                &revision,
+                &Metadata::default(),
+                stream::single::<crate::stream::ClientError>(b"".to_vec()),
+                now,
+            )
+            .await?;
+        let records = producer.records();
+        assert_eq!(records.len(), 3);
+        assert_ne!(records[2].record_id, records[0].record_id);
         Ok(())
     }
 
