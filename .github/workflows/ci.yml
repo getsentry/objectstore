@@ -57,6 +57,9 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --all-packages --all-groups
 
+      - name: Format
+        run: uv run --locked ruff format --check
+
       - name: Lint
         run: uv run --locked ruff check
 
