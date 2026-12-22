@@ -54,9 +54,10 @@ Fix any issues before responding.
 After editing Python files, run formatting, linting, and type checking:
 
 ```bash
-uv run ruff format
-uv run ruff check
-uv run mypy .
+uv run --locked ruff format
+uv run --locked ruff check
+uv run --locked --all-packages mypy .
+uv run --locked --all-packages ty check
 ```
 
 Fix any issues before responding.

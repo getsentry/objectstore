@@ -40,7 +40,7 @@ def test_bool_true_is_accepted() -> None:
 
 def test_none_value_rejected() -> None:
     with pytest.raises(ValueError, match="Scope value cannot be empty"):
-        Scope(key=None)  # type: ignore[arg-type]
+        Scope(key=None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
 
 def test_empty_string_value_rejected() -> None:
