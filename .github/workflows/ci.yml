@@ -52,19 +52,21 @@ jobs:
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
 
-      - uses: astral-sh/setup-uv@5a7eac68fb9809dea845d802897dc5c723910fa3 # v7.1.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
 
       - name: Install dependencies
-        run: uv sync --all-packages --all-groups
+        run: uv sync --locked --all-packages --all-groups
 
       - name: Format
-        run: uv run ruff format
+        run: uv run --locked ruff format
 
       - name: Lint
-        run: uv run ruff check
+        run: uv run --locked ruff check
 
       - name: Run mypy
-        run: uv run mypy .
+        run: uv run --locked mypy .
 
   test-all:
     name: Test (all features)
@@ -144,13 +146,15 @@ jobs:
       - name: Build server binary
         run: cargo build --locked
 
-      - uses: astral-sh/setup-uv@5a7eac68fb9809dea845d802897dc5c723910fa3 # v7.1.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
 
       - name: Install dependencies
-        run: uv sync --all-packages --all-groups
+        run: uv sync --locked --all-packages --all-groups
 
       - name: Run tests with coverage
-        run: uv run pytest clients/python --cov=clients/python/src --cov-report=xml:python-coverage.xml
+        run: uv run --locked pytest clients/python --cov=clients/python/src --cov-report=xml:python-coverage.xml
 
       - name: Upload Python coverage
         uses: codecov/codecov-action@v5
@@ -185,16 +189,18 @@ jobs:
         env:
           RUSTDOCFLAGS: -Dwarnings
 
-      - uses: astral-sh/setup-uv@5a7eac68fb9809dea845d802897dc5c723910fa3 # v7.1.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
 
       - name: Install Python dependencies
-        run: uv sync --all-packages --all-groups
+        run: uv sync --locked --all-packages --all-groups
 
       - name: Build Python Docs
         run: |
           mkdir -p docs/_build
-          uv run sphinx-apidoc -o clients/python/docs/ clients/python/src/ --force --module-first --no-toc
-          uv run sphinx-build -vv -W -b html clients/python/docs/ docs/_build
+          uv run --locked sphinx-apidoc -o clients/python/docs/ clients/python/src/ --force --module-first --no-toc
+          uv run --locked sphinx-build -vv -W -b html clients/python/docs/ docs/_build
 
       - name: Setup combined docs directory
         run: |
