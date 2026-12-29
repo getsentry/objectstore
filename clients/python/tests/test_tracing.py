@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import sentry_sdk
+import sentry_sdk.traces
 from objectstore_client import Client, Usecase
 from objectstore_client.errors import RequestError
 from sentry_sdk.envelope import Envelope

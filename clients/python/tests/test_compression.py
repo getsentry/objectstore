@@ -1,6 +1,8 @@
+import array
 import gzip
 import io
 import random
+from collections.abc import Callable
 from typing import IO, cast
 from unittest.mock import Mock
 
@@ -93,12 +95,24 @@ def test_gzip_format() -> None:
     assert gzip.decompress(reader.read()) == PAYLOAD
 
 
+def test_compressing_reader_readinto_multibyte_buffer() -> None:
+    reader = _compression.compressing_reader(io.BytesIO(PAYLOAD), "gzip")
+    assert isinstance(reader, io.RawIOBase)
+    buffer = array.array("H", bytes(64))
+
+    read = reader.readinto(buffer)
+
+    assert read == 64
+    assert gzip.decompress(buffer.tobytes() + reader.read()) == PAYLOAD
+
+
 @pytest.mark.parametrize(
     "compression,compress",
     [("zstd", zstandard.ZstdCompressor().compress), ("gzip", gzip.compress)],
 )
-def test_concatenated_members(compression: str, compress: object) -> None:
-    assert callable(compress)
+def test_concatenated_members(
+    compression: str, compress: Callable[[bytes], bytes]
+) -> None:
     stream = io.BytesIO(compress(b"hello ") + compress(b"world"))
     assert _compression.decompressing_reader(stream, compression).read() == (
         b"hello world"

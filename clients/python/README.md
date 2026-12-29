@@ -269,7 +269,7 @@ A configuration to set up a git pre-commit hook using [prek](https://prek.j178.d
 
 To install it, run
 ```sh
-prek install
+uv run --locked prek install
 ```
 
 The hook will automatically run some checks before every commit, including the linters and formatters we run in CI.

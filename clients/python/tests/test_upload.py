@@ -51,7 +51,9 @@ def test_failure_recovery(
     def request(*args: Any, **kwargs: Any) -> urllib3.HTTPResponse:
         if body := kwargs.get("body"):
             sent.append((kwargs["headers"]["Upload-Offset"], body.read()))
-        return outcomes()
+        response = outcomes()
+        assert isinstance(response, urllib3.HTTPResponse)
+        return response
 
     monkeypatch.setattr(session._pool, "_make_request", request)
     source = BytesIO(b"prefixabcdefgh")
@@ -180,7 +182,7 @@ def test_put_rejects_invalid_metadata_key_before_request(
         session.put(
             b"payload",
             metadata={"ok": "1", "bad key": "2"},
-            resumable_threshold_bytes=threshold,  # type: ignore[arg-type]
+            resumable_threshold_bytes=threshold,  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         )
 
     request.assert_not_called()
@@ -202,3 +204,16 @@ def test_put_sends_normalized_and_encoded_metadata_headers(
     assert headers["x-snme-source"] == "x"
     assert headers["x-snme-a%3ab"] == "y"
     assert headers["x-snme-c%25d"] == "z"
+
+
+def test_put_rejects_non_string_key(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    response = urllib3.HTTPResponse(status=201, body=b'{"key": 7}')
+    monkeypatch.setattr(session._pool, "request", Mock(return_value=response))
+
+    with pytest.raises(RequestError, match="non-string key") as error:
+        session.put(b"payload", resumable_threshold_bytes="none")
+
+    assert error.value.status == 201
+    assert error.value.response == '{"key": 7}'

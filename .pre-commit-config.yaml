@@ -12,16 +12,23 @@ repos:
     hooks:
       - id: ruff-format
         name: ruff format
-        entry: ruff format
+        entry: uv run --locked ruff format
         language: system
         types_or: [python, pyi]
       - id: ruff-check-fix
         name: ruff check --fix
-        entry: ruff check --fix
+        entry: uv run --locked ruff check --fix
         language: system
         types_or: [python, pyi]
       - id: mypy
         name: mypy
-        entry: .venv/bin/mypy
+        entry: uv run --locked --all-packages mypy .
         language: system
         types: [python]
+        pass_filenames: false
+      - id: ty
+        name: ty check
+        entry: uv run --locked --all-packages ty check
+        language: system
+        types: [python]
+        pass_filenames: false

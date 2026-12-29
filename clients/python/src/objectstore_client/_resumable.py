@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import random
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from io import SEEK_END, BytesIO
@@ -251,7 +251,7 @@ def prepare_body(
     source_size: int,
     compression: Compression | None,
     spool_dir: str | PathLike[str] | None,
-) -> Iterator[tuple[IO[bytes], int, int] | None]:
+) -> Generator[tuple[IO[bytes], int, int] | None]:
     """Yield the body, source size, and compressed size (equal if uncompressed).
 
     Reuse sized, seekable input when no compression is needed. Otherwise spool
@@ -266,7 +266,8 @@ def prepare_body(
             return
 
         try:
-            temporary = TemporaryFile(dir=spool_dir)
+            # Owned by the `with` below; created here to catch only its OSError.
+            temporary = TemporaryFile(dir=spool_dir)  # noqa: SIM115
         except OSError:
             yield None
             return
@@ -425,6 +426,7 @@ def upload(
     filename: str | None = None,
 ) -> str | None:
     start = body.tell()
+    # Any failure to start a resumable upload falls back to a single request.
     try:
         handle = session._create_upload(
             compressed_size,
@@ -436,7 +438,7 @@ def upload(
             origin=origin,
             filename=filename,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         handle = None
     if handle is None:
         return None
@@ -478,9 +480,10 @@ def upload(
             offset = result.offset
             probe = False
     except Exception as error:
+        # Cancellation is best effort; the upload error is raised below.
         try:
             handle.cancel()
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
         status = error.status if isinstance(error, RequestError) else None
         response = error.response if isinstance(error, RequestError) else None

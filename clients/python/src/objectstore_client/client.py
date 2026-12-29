@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from io import BytesIO
@@ -125,11 +125,15 @@ DEFAULT_CONNECT_TIMEOUT = 0.1
 
 @dataclass
 class _ConnectionDefaults:
-    retries: urllib3.Retry = urllib3.Retry(connect=3, read=0)
+    retries: urllib3.Retry = field(
+        default_factory=lambda: urllib3.Retry(connect=3, read=0)
+    )
     """We only retry connection problems, as we cannot rewind our compression stream."""
 
-    timeout: urllib3.Timeout = urllib3.Timeout(
-        connect=DEFAULT_CONNECT_TIMEOUT, read=None
+    timeout: urllib3.Timeout = field(
+        default_factory=lambda: urllib3.Timeout(
+            connect=DEFAULT_CONNECT_TIMEOUT, read=None
+        )
     )
     """
     The read timeout is defined to be "between consecutive read operations", which
@@ -337,7 +341,7 @@ class Session:
         return None
 
     def _make_headers(self) -> dict[str, str]:
-        headers = dict(self._pool.headers)
+        headers = dict[str, str](self._pool.headers)
         if token := self._auth_token():
             headers["x-os-auth"] = f"Bearer {token}"
         return headers
@@ -589,7 +593,13 @@ class Session:
                     retries=retries,
                 )
                 raise_for_status(response)
-                res = response.json()
+                stored_key = response.json()["key"]
+                if not isinstance(stored_key, str):
+                    raise RequestError(
+                        "Objectstore returned a non-string key",
+                        response.status,
+                        response.data.decode("utf-8", "replace"),
+                    )
 
                 # Read positions after streaming, without failing an upload if
                 # the source does not support tell().
@@ -601,7 +611,7 @@ class Session:
                     compressed_size = body.tell()
                 except (AttributeError, OSError, ValueError):
                     compressed_size = None
-                return res["key"], source_size, compressed_size
+                return stored_key, source_size, compressed_size
             finally:
                 if body is not original_body:
                     body.close()

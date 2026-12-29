@@ -123,4 +123,4 @@ def guess_mime_type(contents: bytes | IO[bytes]) -> str | None:
         contents.seek(pos)
 
     kind = filetype.guess(header)
-    return kind.mime if kind else None
+    return str(kind.mime) if kind else None

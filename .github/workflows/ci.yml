@@ -60,13 +60,16 @@ jobs:
         run: uv sync --locked --all-packages --all-groups
 
       - name: Format
-        run: uv run --locked ruff format
+        run: uv run --locked ruff format --check
 
       - name: Lint
         run: uv run --locked ruff check
 
       - name: Run mypy
-        run: uv run --locked mypy .
+        run: uv run --locked --all-packages mypy .
+
+      - name: Run ty
+        run: uv run --locked --all-packages ty check
 
   test-all:
     name: Test (all features)
@@ -154,7 +157,7 @@ jobs:
         run: uv sync --locked --all-packages --all-groups
 
       - name: Run tests with coverage
-        run: uv run --locked pytest clients/python --cov=clients/python/src --cov-report=xml:python-coverage.xml
+        run: uv run --locked --all-packages pytest clients/python --cov=clients/python/src --cov-report=xml:python-coverage.xml
 
       - name: Upload Python coverage
         uses: codecov/codecov-action@v5
@@ -199,8 +202,8 @@ jobs:
       - name: Build Python Docs
         run: |
           mkdir -p docs/_build
-          uv run --locked sphinx-apidoc -o clients/python/docs/ clients/python/src/ --force --module-first --no-toc
-          uv run --locked sphinx-build -vv -W -b html clients/python/docs/ docs/_build
+          uv run --locked --all-packages --group docs sphinx-apidoc -o clients/python/docs/ clients/python/src/ --force --module-first --no-toc
+          uv run --locked --all-packages --group docs sphinx-build -vv -W -b html clients/python/docs/ docs/_build
 
       - name: Setup combined docs directory
         run: |
