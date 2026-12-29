@@ -820,8 +820,8 @@ impl BigTableBackend {
     ///
     /// Pass an `endpoint` in the config to connect to a local emulator; omit it to use real GCP
     /// credentials. `connections` controls the gRPC connection pool size (defaults to 1).
-    /// A `PingAndWarm` request is sent through the pool every 10 seconds in an effort
-    /// to keep the connections active.
+    /// Every connection is primed before use, replaced before the server closes it, and sent a
+    /// `PingAndWarm` request every 10 seconds to keep it warm, also when using the emulator.
     pub async fn new(
         config: BigTableConfig,
         streams: &ChangeStreamFactory,
@@ -837,31 +837,19 @@ impl BigTableBackend {
         } = config;
         let change_stream = streams.build(cogs.as_ref());
 
-        let bigtable = if let Some(ref endpoint) = endpoint {
-            BigTableConnection::new_with_emulator(
-                endpoint,
-                &project_id,
-                &instance_name,
-                false, // is_read_only
-                connections.unwrap_or(1),
-                Some(rpc_timeout),
-            )?
-        } else {
-            let token_provider = PrefetchingTokenProvider::gcp_auth(TOKEN_SCOPES).await?;
-            BigTableConnection::new_with_managed_transport(
-                &project_id,
-                &instance_name,
-                false, // is_read_only
-                Some(rpc_timeout),
-                Arc::new(token_provider),
-                connections.unwrap_or(1),
-                true, // prime_channels
-                None, // app_profile_id
-                MAX_CHANNEL_AGE,
-                Some(Duration::from_secs(10)), // periodic PingAndWarm
-            )
-            .await?
+        let builder = BigTableConnection::managed(&project_id, &instance_name)
+            .channel_size(connections.unwrap_or(1))
+            .timeout(rpc_timeout)
+            .max_channel_age(MAX_CHANNEL_AGE)
+            .ping_and_warm_interval(Some(Duration::from_secs(10)));
+        let builder = match endpoint {
+            Some(endpoint) => builder.emulator_endpoint(endpoint),
+            None => {
+                let token_provider = PrefetchingTokenProvider::gcp_auth(TOKEN_SCOPES).await?;
+                builder.token_provider(Arc::new(token_provider))
+            }
         };
+        let bigtable = builder.build().await?;
 
         let client = bigtable.client();
 

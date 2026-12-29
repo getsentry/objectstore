@@ -5,10 +5,9 @@
 //! refresh.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use chrono::Utc;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
@@ -38,8 +37,9 @@ struct CachedToken {
 impl CachedToken {
     /// Creates a cached token, converting the wall-clock expiry to a tokio instant.
     fn new(token: Arc<gcp_auth::Token>) -> Self {
-        let remaining = (token.expires_at() - Utc::now())
-            .to_std()
+        let remaining = SystemTime::try_from(token.expires_at())
+            .ok()
+            .and_then(|expires_at| expires_at.duration_since(SystemTime::now()).ok())
             .unwrap_or(Duration::ZERO);
 
         Self {

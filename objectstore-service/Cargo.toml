@@ -16,7 +16,6 @@ aws-lc-rs = { workspace = true }
 bigtable_rs = { workspace = true }
 blake3 = { workspace = true }
 bytes = { workspace = true }
-chrono = { workspace = true }
 futures-util = { workspace = true }
 gcp_auth = { workspace = true }
 humantime-serde = { workspace = true }
