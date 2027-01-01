@@ -70,6 +70,7 @@ use objectstore_service::change_stream::CostTrackerConfig;
 use objectstore_service::encryption::Cipher;
 use objectstore_types::auth::Permission;
 use secrecy::{CloneableSecret, SecretBox, SerializableSecret, zeroize::Zeroize};
+use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Serialize};
 
 pub use objectstore_log::{LevelFilter, LogFormat, LoggingConfig};
@@ -912,7 +913,7 @@ impl Config {
     pub fn load(path: Option<&Path>) -> Result<Self> {
         let mut figment = figment::Figment::from(Serialized::defaults(Config::default()));
         if let Some(path) = path {
-            figment = figment.merge(Yaml::file(path));
+            figment = figment.merge(RedactedYaml::file(path));
         }
 
         // Merge first, then resolve variables against the merged value, so a reference is
@@ -940,11 +941,23 @@ impl Config {
     }
 }
 
+/// YAML [`Format`] that leaves the source excerpt out of parse errors.
+///
+/// Errors from [`Yaml`] quote the lines around the problem, which would write any secrets on
+/// those lines to the logs.
+struct RedactedYaml;
+
+impl Format for RedactedYaml {
+    type Error = figment::Error;
+
+    const NAME: &'static str = Yaml::NAME;
+
+    fn from_str<T: DeserializeOwned>(string: &str) -> Result<T, Self::Error> {
+        Yaml::from_str(string).map_err(|error| de::Error::custom(error.without_snippet()))
+    }
+}
+
 #[cfg(test)]
-#[expect(
-    clippy::result_large_err,
-    reason = "figment::Error is inherently large"
-)]
 mod tests {
     use std::io::Write;
 
@@ -1046,6 +1059,24 @@ mod tests {
                 Some(Path::new("/tmp/crashes"))
             );
             assert_eq!(config.service.background_queue, 2048);
+
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn yaml_syntax_error_omits_source() {
+        let mut tempfile = tempfile::NamedTempFile::new().unwrap();
+        tempfile
+            .write_all(b"sentry:\n  dsn: hunter2\nstorage: [unclosed\n")
+            .unwrap();
+
+        figment::Jail::expect_with(|_jail| {
+            let error = Config::load(Some(tempfile.path())).unwrap_err();
+            let message = format!("{error:?}");
+
+            assert!(message.contains("line 3, column 10"), "{message}");
+            assert!(!message.contains("hunter2"), "{message}");
 
             Ok(())
         });

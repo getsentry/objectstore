@@ -20,7 +20,7 @@ axum-extra = { workspace = true, features = ["typed-header"] }
 bytes = { workspace = true, features = ["serde"] }
 ed25519-dalek = { workspace = true, features = ["pem"] }
 elegant-departure = { workspace = true, features = ["tokio"] }
-figment = { workspace = true, features = ["env", "test", "yaml"] }
+figment = { workspace = true, features = ["test", "yaml"] }
 futures = { workspace = true }
 futures-util = { workspace = true }
 globset = { workspace = true }
