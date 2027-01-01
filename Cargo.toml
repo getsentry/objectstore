@@ -51,7 +51,7 @@ bytesize = "2.4.0"
 console = "0.16.3"
 ed25519-dalek = { version = "3.0.0" }
 elegant-departure = "0.3.2"
-figment = "0.10.19"
+figment = "0.11.0"
 flate2 = "1.1.9"
 futures = "0.3.32"
 futures-util = "0.3.32"
